@@ -105,7 +105,15 @@ auto_reconnect = true
 生成器负责 bin target/feature、AppInfo、patch 校验与漂移检查；v0.1 先手写 bin，
 不修改生成器。
 
-## 6. 常见错误
+## 6. 参考实现
+
+Tube Heater 已在独立分支完成接入：
+<https://github.com/amonisachicken/tube-heater/tree/standalone>
+
+该分支只改了三处：workspace `[patch]`、`plugin/Cargo.toml` 的 feature/bin、
+`plugin/src/bin/standalone.rs`。验证记录见 [testing.md](testing.md)。
+
+## 7. 常见错误
 
 | 现象 | 原因 |
 |---|---|

@@ -71,7 +71,7 @@
 
 ## 5. 下一步
 
-- [ ] Tube Heater 真实接入（本地已完成验证后推 `standalone` 分支）
+- [x] Tube Heater 真实接入：`tube-heater` 仓库 `standalone` 分支（v0.1.0 tag 依赖），headless + GUI 已验证
 - [ ] macOS arm64 真机 / CI universal 产物
 - [ ] 真实音频硬件矩阵（macOS USB、Linux ALSA/PipeWire、JACK 真音频）
 - [ ] 拔插 20 次、30 min 长稳、Apply 100 次

@@ -24,7 +24,7 @@
 | 单实例（文件锁，第二个实例明确拒绝） | ✅ 无头路径实测；拒绝窗口为 iced UI |
 | 设备轮询 / 丢失 / 自动重连状态机 | ✅ 代码 + mock/逻辑测试；真实 USB 拔插待手工矩阵 |
 | ASIO（Windows，可选 feature） | 🚧 仅占位与构建开关；Windows 由其他人负责 |
-| macOS `.app` universal 打包 | ✅ 脚本 + x86_64 本机产物；arm64 slice 由脚本 lipo（CI 产出） |
+| macOS `.app` universal 打包 | ✅ 本机 x86_64+arm64 lipo 产物 + tar.gz |
 | Linux tar.gz / `.desktop` / install.sh | ✅ Docker 脚本 |
 | Windows exe/7z | 🚧 `packaging/windows/README.md` 占位 |
 | macOS 公证 / Windows Authenticode | ❌ 无 Developer ID；见打包文档 |
@@ -273,6 +273,15 @@ tar.gz 里包含 `bin/`、`.desktop`、512 px 图标、`install.sh`、README、S
 - [docs/status.md](docs/status.md) — 当前快照与下一步
 
 ---
+
+## 参考接入
+
+Tube Heater 的 standalone 接入在独立分支：
+<https://github.com/amonisachicken/tube-heater/tree/standalone>
+
+DSP、参数、editor 零修改，只加 workspace patch + feature/bin + 10 行 `main.rs`。
+验证：headless dummy（5 参数）与 GUI 嵌入（1024×902 父窗口、1024×640 editor、
+自适应 bottom 设置栏）。
 
 ## License
 
