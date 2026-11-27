@@ -56,9 +56,12 @@ parent (framework)  size = W×H
 ```
 
 - shell 左侧 `ew×H` 被 editor 覆盖（顶部 `eh` 是 editor，下面是 shell 背景）；
-- shell 右侧 `340 px` 是设置栏，底部 40 px 是状态栏；
-- 主窗口高度 `H = max(eh, 560) + 40`；宽度 `W = ew + 340`；
-- 无 editor 插件：不创建 child 1，shell 在 `ew×eh` 显示占位。
+- 默认 **side 布局**：shell 右侧 `340 px` 是设置栏，底部 40 px 是状态栏；
+  主窗口 `W = ew + 340`，`H = max(eh, 560) + 40`；
+- 宽 editor（例如 1024×640）在 1280×1024 屏幕上放不下 side 布局时，自动切到
+  **bottom 布局**：editor 在顶部、设置面板在下方（高度 220–360），窗口为
+  `ew × (eh + settings_h + 40)`；两种布局都是同一个父窗口/同一事件循环；
+- 无 editor 插件：不创建 child 1，shell 在占位区域显示说明。
 
 ## 4. 音频数据流
 

@@ -4,13 +4,13 @@
 
 ### 单元 / 逻辑测试
 
-`cargo test -p rustomp-standalone`（32 个，全部通过）：
+`cargo test -p rustomp-standalone`（34 个，全部通过）：
 
 | 区域 | 覆盖 |
 |---|---|
 | CLI | backend/seconds 解析、未知参数、`--help` |
 | settings | backend 标签、DeviceId 身份、layout 列表 |
-| paths | 0700 权限、原子写 + `.bak`、corrupt 备份唯一性 |
+| paths | 0700 权限、原子写 + `.bak`、只读目录报错、corrupt 备份唯一性 |
 | persistence | audio 往返、损坏备份、dummy 不落盘、state 往返、foreign app id、损坏备份、schema 形状 |
 | host/params | float/int/bool/enum 快照、clamp、类型错误、未知 id、PluginState 往返 |
 | host | 队列参数应用、reset、TOML 应用 |

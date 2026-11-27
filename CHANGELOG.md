@@ -18,7 +18,7 @@
 - macOS `.app` 通用打包脚本（Info.plist、麦克风说明、ad-hoc/Developer ID 签名、tar.gz+SHA256）。
 - Linux tar.gz（`.desktop`、图标、install.sh、SHA256）+ Docker 构建镜像。
 - Windows 打包占位文档（WASAPI/ASIO、无控制台、7z/zip）。
-- CI/测试：32 个单元测试、无头端到端、Linux dummy/JACK、Xvfb 截图。
+- CI/测试：34 个单元测试、无头端到端、Linux dummy/JACK、Xvfb 截图。
 - 文档：README、ADR×2、architecture/integration/state/testing/troubleshooting/status。
 
 ### Known limitations

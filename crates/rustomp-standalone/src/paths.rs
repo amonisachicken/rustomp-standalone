@@ -261,6 +261,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn atomic_write_reports_a_read_only_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let read_only = dir.path().join("read-only");
+        fs::create_dir(&read_only).unwrap();
+        fs::set_permissions(&read_only, fs::Permissions::from_mode(0o500)).unwrap();
+        let result = atomic_write(&read_only.join("state.toml"), b"x");
+        fs::set_permissions(&read_only, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            result.is_err(),
+            "writing into a read-only directory must fail, not be silently ignored"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn ensure_uses_private_permissions() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();

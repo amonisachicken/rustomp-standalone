@@ -43,7 +43,7 @@
 ## 3. 已验证环境
 
 - **macOS 12.7.6，Intel UHD 630，Xcode CLT**：
-  - `cargo test -p rustomp-standalone` 32/32；
+  - `cargo test -p rustomp-standalone` 34/34；
   - dummy 无头 2–3 s；GUI 窗口结构 2 child；iced Metal compositor；
   - CoreAudio **output-only** 实测：48 kHz/256/stereo，2 s 349 callbacks，无 xrun；
     `audio.toml` 写回实际输出设备；
@@ -63,7 +63,7 @@
 3. macOS 输入权限/虚拟声卡可能让“打开设备”阻塞；UI 有状态但 Apply 看起来很久。
 4. 热插拔依赖 CPAL 轮询 + stream error；真实 USB/默认设备切换未完整手工验证。
 5. WASAPI exclusive、ASIO 控制面板未实现/未验证。
-6. 固定 editor 尺寸；设置栏固定 340 px。
+6. 固定 editor 尺寸；side 布局设置栏固定 340 px，极窄屏幕（如 1280×800 + 1024×640 editor）可能两边都放不下。
 7. 参数保存只保证去抖窗口；崩溃最多丢约 1 s。
 8. 无 Developer ID/公证；ad-hoc 签名需右键打开。
 9. universal 的 arm64 slice 未在本机运行验证。
