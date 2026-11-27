@@ -234,13 +234,13 @@ impl App {
                     .size(12)
                     .color(Color::from_rgb(0.9, 0.91, 0.93)),
                 slider(0.0..=1.0, self.gain, Message::GainChanged)
-                    .step(0.01)
+                    .step(0.01_f32)
                     .width(Length::Fill),
                 text(format!("DRIVE  {}", self.drive))
                     .size(12)
                     .color(Color::from_rgb(0.9, 0.91, 0.93)),
                 slider(0.0..=10.0, self.drive as f32, Message::DriveChanged)
-                    .step(1.0)
+                    .step(1.0_f32)
                     .width(Length::Fill),
                 Space::new().height(4),
                 iced_baseview::widget::row![
