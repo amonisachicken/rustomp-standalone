@@ -1,0 +1,9 @@
+/target
+/dist
+/artifacts
+*.log
+.DS_Store
+__pycache__/
+*.pyc
+# Local QA data
+/var/

@@ -1,0 +1,587 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! CPAL backend: CoreAudio (macOS), WASAPI/ASIO (Windows), ALSA (Linux).
+//!
+//! Input and output are separate CPAL streams. Input samples are handed to the
+//! output callback through an `rtrb` ring buffer so different devices with
+//! slightly different clocks can coexist; an empty ring is silence, not a
+//! crash, and is counted as an xrun in the UI.
+
+use std::sync::Arc;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{
+    BufferSize, Device, Sample, SampleFormat, Stream, StreamConfig, SupportedBufferSize,
+    SupportedStreamConfigRange,
+};
+use nih_plug::prelude::Plugin;
+use rtrb::{Producer, RingBuffer};
+
+use super::processor::{Renderer, StreamStats};
+use crate::error::AudioError;
+use crate::host::Host;
+use crate::settings::{AudioSettings, BackendKind, DeviceId, LayoutChoice};
+use crate::status::{ActualFormat, DeviceCatalog};
+
+/// How many periods of input audio the hand-off ring can hold.
+const RING_PERIODS: usize = 8;
+
+/// One opened CPAL engine. Must stay alive; dropping it stops the streams.
+pub(crate) struct CpalStreams {
+    _input: Option<Stream>,
+    _output: Stream,
+    pub actual: ActualFormat,
+    pub stats: Arc<StreamStats>,
+    /// The devices that were actually opened (defaults resolved). The engine
+    /// writes these back to `audio.toml` after a successful start.
+    pub input_id: Option<DeviceId>,
+    pub output_id: DeviceId,
+}
+
+/// Everything needed to open a CPAL stream pair, resolved against the device
+/// capabilities first so failures are reported before any stream is created.
+struct Plan {
+    input: Option<DevicePlan>,
+    output: DevicePlan,
+    backend: BackendKind,
+    sample_rate: u32,
+    buffer_size: u32,
+}
+
+struct DevicePlan {
+    device: Device,
+    id: DeviceId,
+    config: StreamConfig,
+    format: SampleFormat,
+}
+
+/// Open the streams and return the actual format for the UI.
+pub(crate) fn open<P: Plugin>(
+    host: Arc<Host<P>>,
+    settings: &AudioSettings,
+    layout: LayoutChoice,
+    catalog: &DeviceCatalog,
+    backend: BackendKind,
+) -> Result<CpalStreams, AudioError> {
+    let plan = resolve_plan(settings, layout.clone(), catalog, backend)?;
+    let stats = StreamStats::new();
+
+    // Ring for input -> output hand-off. Prefill one period of silence so the
+    // first output callback does not report a spurious underrun.
+    let input_channels = plan
+        .input
+        .as_ref()
+        .map(|_| layout.input_channels as usize)
+        .unwrap_or(0);
+    let ring_capacity =
+        (plan.buffer_size as usize * RING_PERIODS * input_channels.max(1)).max(4096);
+    let (producer, consumer) = RingBuffer::<f32>::new(ring_capacity);
+    let mut producer = Some(producer);
+    if let Some(producer) = producer.as_mut() {
+        for _ in 0..(plan.buffer_size as usize * input_channels) {
+            let _ = producer.push(0.0);
+        }
+    }
+
+    let max_block = plan.buffer_size as usize * 2;
+    let renderer = Renderer::new(
+        host.clone(),
+        layout.audio_io_layout,
+        plan.sample_rate as f32,
+        max_block,
+        if input_channels > 0 {
+            Some(consumer)
+        } else {
+            None
+        },
+        stats.clone(),
+    );
+    let renderer = Arc::new(parking_lot::Mutex::new(renderer));
+
+    let _input = match &plan.input {
+        Some(input) => {
+            let producer = producer.expect("input producer");
+            let stream = build_input_stream(
+                &input.device,
+                &input.config,
+                input.format,
+                producer,
+                stats.clone(),
+                layout.input_channels as usize,
+            )?;
+            stream.play().map_err(|source| AudioError::PlayStream {
+                side: "input",
+                source,
+            })?;
+            Some(stream)
+        }
+        None => None,
+    };
+
+    let output_plan = &plan.output;
+    let output_stream = build_output_stream(
+        &output_plan.device,
+        &output_plan.config,
+        output_plan.format,
+        renderer.clone(),
+        stats.clone(),
+    )?;
+    output_stream
+        .play()
+        .map_err(|source| AudioError::PlayStream {
+            side: "output",
+            source,
+        })?;
+
+    let plugin_latency = host
+        .latency_samples
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let buffer_ms = plan.buffer_size as f32 / plan.sample_rate as f32 * 1000.0;
+    // One buffer for capture and one for playback, plus the plugin's reported
+    // latency. This is an estimate, not a measured round trip.
+    let latency_ms = buffer_ms * 2.0 + plugin_latency as f32 / plan.sample_rate as f32 * 1000.0;
+
+    let input_id = plan.input.as_ref().map(|input| input.id.clone());
+    let output_id = plan.output.id.clone();
+    let instance = CpalStreams {
+        _input,
+        _output: output_stream,
+        input_id,
+        output_id,
+        stats,
+        actual: ActualFormat {
+            backend: plan.backend,
+            backend_label: plan.backend.short_label().to_owned(),
+            input_device: plan.input.as_ref().map(|input| input.id.label()),
+            output_device: plan.output.id.label(),
+            sample_rate: plan.sample_rate,
+            buffer_size: plan.buffer_size,
+            input_channels: layout.input_channels,
+            output_channels: layout.output_channels,
+            layout_label: layout.label.clone(),
+            latency_ms,
+            plugin_latency_samples: plugin_latency,
+            dummy: false,
+        },
+    };
+
+    log::info!(
+        "opened CPAL: {} in / {} out, {} Hz, {} frames",
+        instance
+            .actual
+            .input_device
+            .clone()
+            .unwrap_or_else(|| "no input".to_owned()),
+        instance.actual.output_device,
+        instance.actual.sample_rate,
+        instance.actual.buffer_size
+    );
+
+    Ok(instance)
+}
+
+fn resolve_plan(
+    settings: &AudioSettings,
+    layout: LayoutChoice,
+    catalog: &DeviceCatalog,
+    backend: BackendKind,
+) -> Result<Plan, AudioError> {
+    let host = cpal_host(backend)?;
+    let sample_rate = settings.sample_rate;
+    let buffer_size = settings.buffer_size;
+
+    let input_id = settings.input_device.clone().or_else(|| {
+        if layout.has_input() {
+            catalog
+                .inputs
+                .iter()
+                .find(|device| device.is_default)
+                .map(|device| device.id.clone())
+        } else {
+            None
+        }
+    });
+    let output_id = settings.output_device.clone().or_else(|| {
+        catalog
+            .outputs
+            .iter()
+            .find(|device| device.is_default)
+            .map(|device| device.id.clone())
+            .or_else(|| catalog.outputs.first().map(|device| device.id.clone()))
+    });
+
+    let output_id = output_id.ok_or_else(|| AudioError::DeviceMissing {
+        side: "output",
+        name: "system default".to_owned(),
+    })?;
+    let output_device = find_device(&host, &output_id, Direction::Output)?;
+    let output_config = choose_config(
+        &output_device,
+        Direction::Output,
+        layout.output_channels,
+        sample_rate,
+        buffer_size,
+        &output_id.label(),
+    )?;
+
+    let input = if layout.has_input() {
+        let input_id = input_id.ok_or_else(|| AudioError::DeviceMissing {
+            side: "input",
+            name: "system default".to_owned(),
+        })?;
+        let device = find_device(&host, &input_id, Direction::Input)?;
+        let config = choose_config(
+            &device,
+            Direction::Input,
+            layout.input_channels,
+            sample_rate,
+            buffer_size,
+            &input_id.label(),
+        )?;
+        Some(DevicePlan {
+            device,
+            id: input_id,
+            config: config.config,
+            format: config.format,
+        })
+    } else {
+        None
+    };
+
+    Ok(Plan {
+        input,
+        output: DevicePlan {
+            device: output_device,
+            id: output_id,
+            config: output_config.config,
+            format: output_config.format,
+        },
+        backend,
+        sample_rate,
+        buffer_size,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    Input,
+    Output,
+}
+
+fn cpal_host(backend: BackendKind) -> Result<cpal::Host, AudioError> {
+    #[cfg(all(target_os = "windows", feature = "asio"))]
+    if backend == BackendKind::Asio {
+        return cpal::host_from_id(cpal::HostId::Asio)
+            .map_err(|error| AudioError::HostUnavailable(error.to_string()));
+    }
+    let _ = backend;
+    Ok(cpal::default_host())
+}
+
+fn find_device(
+    host: &cpal::Host,
+    id: &DeviceId,
+    direction: Direction,
+) -> Result<Device, AudioError> {
+    let mut devices: Vec<Device> = match direction {
+        Direction::Input => host
+            .input_devices()
+            .map_err(AudioError::Enumerate)?
+            .collect(),
+        Direction::Output => host
+            .output_devices()
+            .map_err(AudioError::Enumerate)?
+            .collect(),
+    };
+    let mut instance = 0u32;
+    for device in devices.drain(..) {
+        let Ok(name) = device.name() else { continue };
+        if name != id.name {
+            continue;
+        }
+        if instance == id.instance {
+            return Ok(device);
+        }
+        instance += 1;
+    }
+    Err(AudioError::DeviceMissing {
+        side: match direction {
+            Direction::Input => "input",
+            Direction::Output => "output",
+        },
+        name: id.label(),
+    })
+}
+
+struct ChosenConfig {
+    config: StreamConfig,
+    format: SampleFormat,
+}
+
+fn choose_config(
+    device: &Device,
+    direction: Direction,
+    plugin_channels: u32,
+    sample_rate: u32,
+    buffer_size: u32,
+    device_label: &str,
+) -> Result<ChosenConfig, AudioError> {
+    let configs: Vec<SupportedStreamConfigRange> = match direction {
+        Direction::Input => device
+            .supported_input_configs()
+            .map_err(AudioError::DeviceConfig)?
+            .collect(),
+        Direction::Output => device
+            .supported_output_configs()
+            .map_err(AudioError::DeviceConfig)?
+            .collect(),
+    };
+
+    let mut candidates: Vec<(u16, SampleFormat, SupportedBufferSize)> = Vec::new();
+    for config in configs {
+        let channels = config.channels();
+        if channels < plugin_channels as u16 {
+            continue;
+        }
+        if sample_rate < config.min_sample_rate().0 || sample_rate > config.max_sample_rate().0 {
+            continue;
+        }
+        if let SupportedBufferSize::Range { min, max } = config.buffer_size() {
+            if buffer_size < *min || buffer_size > *max {
+                continue;
+            }
+        }
+        candidates.push((channels, config.sample_format(), *config.buffer_size()));
+    }
+
+    if candidates.is_empty() {
+        let mut supported_rates = Vec::new();
+        let mut supported_channels = Vec::new();
+        for config in configs_ref(&device, direction) {
+            supported_channels.push(config.channels());
+            supported_rates.push(config.min_sample_rate().0);
+            supported_rates.push(config.max_sample_rate().0);
+        }
+        supported_rates.sort_unstable();
+        supported_rates.dedup();
+        supported_channels.sort_unstable();
+        supported_channels.dedup();
+        return Err(AudioError::InvalidSettings(format!(
+            "{device_label}: no configuration supports {sample_rate} Hz, {plugin_channels} \
+             channel(s) and a {buffer_size} frame buffer (offered rates: {:?}, channels: {:?})",
+            supported_rates, supported_channels
+        )));
+    }
+
+    // Prefer exact channel count and f32; otherwise take the fewest channels and
+    // the first format CPAL offers.
+    candidates.sort_by_key(|(channels, format, _)| {
+        (
+            (*channels as u32).abs_diff(plugin_channels),
+            format_rank(*format),
+        )
+    });
+    let (device_channels, format, _) = candidates[0];
+    let config = StreamConfig {
+        channels: device_channels,
+        sample_rate: cpal::SampleRate(sample_rate),
+        buffer_size: BufferSize::Fixed(buffer_size),
+    };
+
+    Ok(ChosenConfig { config, format })
+}
+
+fn configs_ref(device: &Device, direction: Direction) -> Vec<SupportedStreamConfigRange> {
+    match direction {
+        Direction::Input => device
+            .supported_input_configs()
+            .map(|configs| configs.collect())
+            .unwrap_or_default(),
+        Direction::Output => device
+            .supported_output_configs()
+            .map(|configs| configs.collect())
+            .unwrap_or_default(),
+    }
+}
+
+fn format_rank(format: SampleFormat) -> u8 {
+    match format {
+        SampleFormat::F32 => 0,
+        SampleFormat::F64 => 1,
+        SampleFormat::I16 => 2,
+        SampleFormat::I32 => 3,
+        SampleFormat::I8 => 4,
+        SampleFormat::U8 => 5,
+        SampleFormat::U16 => 6,
+        SampleFormat::U32 => 7,
+        SampleFormat::I64 => 8,
+        SampleFormat::U64 => 9,
+        _ => 10,
+    }
+}
+
+fn build_input_stream(
+    device: &Device,
+    config: &StreamConfig,
+    format: SampleFormat,
+    producer: Producer<f32>,
+    stats: Arc<StreamStats>,
+    plugin_channels: usize,
+) -> Result<Stream, AudioError> {
+    let error_callback = {
+        let stats = stats.clone();
+        move |error: cpal::StreamError| {
+            stats.push_error(format!("input stream error: {error}"));
+        }
+    };
+    let device_channels = config.channels as usize;
+
+    macro_rules! build {
+        ($($format:pat, $ty:ty),* $(,)?) => {
+            match format {
+                $(
+                    $format => {
+                        let mut producer = producer;
+                        let error_callback = error_callback;
+                        let stats = stats.clone();
+                        device
+                            .build_input_stream::<$ty, _, _>(
+                                config,
+                                move |data: &[$ty], _info: &cpal::InputCallbackInfo| {
+                                    for frame in data.chunks_exact(device_channels) {
+                                        for sample in frame.iter().take(plugin_channels) {
+                                            if producer.push(Sample::to_sample::<f32>(*sample)).is_err() {
+                                                stats.input_overruns.fetch_add(
+                                                    1,
+                                                    std::sync::atomic::Ordering::Relaxed,
+                                                );
+                                                return;
+                                            }
+                                        }
+                                    }
+                                },
+                                error_callback,
+                                None,
+                            )
+                            .map_err(|source| AudioError::BuildStream { side: "input", source })
+                    }
+                )*
+                _ => Err(AudioError::InvalidSettings(
+                    "the device offered an unsupported sample format".to_owned(),
+                )),
+            }
+        };
+    }
+
+    build!(
+        SampleFormat::I8,
+        i8,
+        SampleFormat::I16,
+        i16,
+        SampleFormat::I32,
+        i32,
+        SampleFormat::I64,
+        i64,
+        SampleFormat::U8,
+        u8,
+        SampleFormat::U16,
+        u16,
+        SampleFormat::U32,
+        u32,
+        SampleFormat::U64,
+        u64,
+        SampleFormat::F32,
+        f32,
+        SampleFormat::F64,
+        f64,
+    )
+}
+
+fn build_output_stream<P: Plugin>(
+    device: &Device,
+    config: &StreamConfig,
+    format: SampleFormat,
+    renderer: Arc<parking_lot::Mutex<Renderer<P>>>,
+    stats: Arc<StreamStats>,
+) -> Result<Stream, AudioError> {
+    let error_callback = {
+        let stats = stats.clone();
+        move |error: cpal::StreamError| {
+            stats.push_error(format!("output stream error: {error}"));
+        }
+    };
+    let device_channels = config.channels as usize;
+
+    macro_rules! build {
+        ($($format:pat, $ty:ty),* $(,)?) => {
+            match format {
+                $(
+                    $format => {
+                        let error_callback = error_callback;
+                        device
+                            .build_output_stream::<$ty, _, _>(
+                                config,
+                                move |data: &mut [$ty], _info: &cpal::OutputCallbackInfo| {
+                                    let frames = data.len() / device_channels;
+                                    let mut renderer = renderer.lock();
+                                    renderer.render(frames);
+                                    let output = renderer.output();
+                                    let output_channels = renderer.main_output_channels();
+                                    for (frame_index, frame) in
+                                        data.chunks_mut(device_channels).enumerate()
+                                    {
+                                        for (channel, device_sample) in
+                                            frame.iter_mut().enumerate()
+                                        {
+                                            let value = if channel < output_channels {
+                                                output
+                                                    [frame_index * output_channels + channel]
+                                            } else if output_channels == 1 {
+                                                // Mono plugin on a stereo device: duplicate.
+                                                output[frame_index]
+                                            } else {
+                                                0.0
+                                            };
+                                            *device_sample =
+                                                <$ty as Sample>::from_sample(value);
+                                        }
+                                    }
+                                },
+                                error_callback,
+                                None,
+                            )
+                            .map_err(|source| {
+                                AudioError::BuildStream { side: "output", source }
+                            })
+                    }
+                )*
+                _ => Err(AudioError::InvalidSettings(
+                    "the device offered an unsupported sample format".to_owned(),
+                )),
+            }
+        };
+    }
+
+    build!(
+        SampleFormat::I8,
+        i8,
+        SampleFormat::I16,
+        i16,
+        SampleFormat::I32,
+        i32,
+        SampleFormat::I64,
+        i64,
+        SampleFormat::U8,
+        u8,
+        SampleFormat::U16,
+        u16,
+        SampleFormat::U32,
+        u32,
+        SampleFormat::U64,
+        u64,
+        SampleFormat::F32,
+        f32,
+        SampleFormat::F64,
+        f64,
+    )
+}

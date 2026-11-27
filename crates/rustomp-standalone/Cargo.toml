@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "rustomp-standalone"
+description = "Reusable nih-plug standalone host with an iced settings UI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+nih_plug = { workspace = true }
+baseview = { workspace = true }
+iced_baseview = { workspace = true, features = [
+    "app-builder",
+    "wgpu",
+    "tiny-skia",
+    "crisp",
+    "web-colors",
+    "tokio",
+    "thread-pool",
+    "fira-sans",
+    "image",
+    "tracing",
+] }
+iced_futures = { workspace = true }
+raw-window-handle = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+log = { workspace = true }
+chrono = { workspace = true }
+cpal = { workspace = true }
+rtrb = { workspace = true }
+crossbeam-channel = { workspace = true }
+crossbeam-queue = { workspace = true }
+parking_lot = { workspace = true }
+fs2 = { workspace = true }
+atomic_float = { workspace = true }
+ctrlc = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+iced_baseview = { workspace = true, features = ["x11"] }
+x11rb = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSScreen", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSGeometry"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+jack = { version = "0.11", optional = true }
+
+[features]
+default = []
+# JACK backend (Linux mandatory for release builds; macOS optional).
+jack = ["dep:jack"]
+# Windows ASIO through CPAL. Requires the ASIO SDK; intentionally opt-in.
+asio = ["cpal/asio"]
+
+[dev-dependencies]
+tempfile = "3"

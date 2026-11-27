@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#20242b"/>
+      <stop offset="1" stop-color="#0d0f13"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="38%" r="55%">
+      <stop offset="0" stop-color="#ffb45e" stop-opacity="0.95"/>
+      <stop offset="0.45" stop-color="#e07a25" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#e07a25" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tube" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd9a0" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#e07a25" stop-opacity="0.35"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="220" fill="url(#bg)"/>
+  <rect x="34" y="34" width="956" height="956" rx="196" fill="none" stroke="#3a3f48" stroke-width="6"/>
+  <circle cx="512" cy="430" r="300" fill="url(#glow)"/>
+  <g fill="none" stroke="#e8a35c" stroke-width="10" stroke-linecap="round">
+    <path d="M330 640 V 300 Q 330 240 390 240 Q 450 240 450 300 V 640"/>
+    <path d="M570 640 V 300 Q 570 240 630 240 Q 690 240 690 300 V 640"/>
+    <path d="M330 400 H 450 M 570 400 H 690"/>
+    <path d="M330 500 H 450 M 570 500 H 690"/>
+  </g>
+  <g fill="url(#tube)">
+    <rect x="355" y="330" width="70" height="250" rx="35"/>
+    <rect x="595" y="330" width="70" height="250" rx="35"/>
+  </g>
+  <g fill="#2a2e36" stroke="#e8a35c" stroke-width="9">
+    <circle cx="256" cy="742" r="82"/>
+    <circle cx="768" cy="742" r="82"/>
+    <circle cx="512" cy="742" r="82"/>
+  </g>
+  <g stroke="#e8a35c" stroke-width="12" stroke-linecap="round">
+    <path d="M256 742 L 256 690"/>
+    <path d="M768 742 L 730 780"/>
+    <path d="M512 742 L 550 690"/>
+  </g>
+  <g fill="#6f7683">
+    <circle cx="256" cy="742" r="14"/>
+    <circle cx="768" cy="742" r="14"/>
+    <circle cx="512" cy="742" r="14"/>
+  </g>
+</svg>

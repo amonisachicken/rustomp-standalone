@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "gain-example"
+description = "Minimal nih-plug effect + rustomp-standalone integration example"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "gain_example"
+crate-type = ["lib", "cdylib"]
+
+[dependencies]
+nih_plug = { workspace = true }
+rustomp-standalone = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+iced_baseview = { workspace = true, features = [
+    "app-builder",
+    "wgpu",
+    "tiny-skia",
+    "crisp",
+    "web-colors",
+    "tokio",
+    "thread-pool",
+    "fira-sans",
+    "tracing",
+    "x11",
+] }
+iced_futures = { workspace = true }
+raw-window-handle = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+iced_baseview = { workspace = true, features = [
+    "app-builder",
+    "wgpu",
+    "tiny-skia",
+    "crisp",
+    "web-colors",
+    "tokio",
+    "thread-pool",
+    "fira-sans",
+    "tracing",
+] }
+iced_futures = { workspace = true }
+raw-window-handle = { workspace = true }
+
+
+[features]
+default = []
+standalone = ["dep:rustomp-standalone"]
+jack = ["rustomp-standalone?/jack"]
+
+[[bin]]
+name = "gain-standalone"
+path = "src/bin/standalone.rs"
+required-features = ["standalone"]

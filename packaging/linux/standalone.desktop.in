@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=__APP_NAME__
+Comment=Standalone audio effect host (rustomp-standalone)
+Exec=__BIN__
+Icon=__SLUG__
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=audio;effect;standalone;rustomp;
+StartupNotify=true

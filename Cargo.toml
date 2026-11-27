@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# rustomp-standalone workspace.
+#
+# NOTE: `nih_plug` is pinned to the same upstream rev as the rustomp framework
+# and plugins (de42101), with a two-method visibility patch applied in the fork
+# below. The patch is additive: it exposes `ParamPtr::set_normalized_value`,
+# `modulate_value` and `update_smoother` so a host living outside the nih_plug
+# crate can drive parameters. See docs/adr/0002-nih-plug-param-patch.md.
+[workspace]
+resolver = "2"
+members = ["crates/rustomp-standalone", "examples/gain"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "GPL-3.0-or-later"
+authors = ["amonisachicken"]
+repository = "https://github.com/amonisachicken/rustomp-standalone"
+
+[workspace.dependencies]
+rustomp-standalone = { path = "crates/rustomp-standalone" }
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de42101", default-features = false }
+anyhow = "1.0"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+log = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+cpal = "0.15"
+rtrb = "0.2"
+crossbeam-channel = "0.5"
+crossbeam-queue = "0.3"
+parking_lot = "0.12"
+fs2 = "0.4"
+atomic_float = "0.1"
+ctrlc = "3.4"
+raw-window-handle = "0.6"
+x11rb = "0.13"
+baseview = { version = "0.4.2", default-features = false }
+iced_baseview = { version = "0.6.0", default-features = false }
+iced_futures = { version = "0.14", features = ["tokio"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# Keep unwind: a panic in one callback must not abort the whole standalone app.
+strip = "symbols"
+
+[profile.release-debug]
+inherits = "release"
+debug = true
+strip = "none"
+
+# baseview 0.4.2 calls CADisplayLink on macOS, which is macOS 14+. The vendored
+# copy replaces that frame loop with a 60 Hz NSTimer (see vendor/baseview/PATCH.md)
+# so the app also runs on macOS 11/12. This is the same patch Tube Heater ships.
+[patch.crates-io]
+baseview = { path = "vendor/baseview" }
+
+[patch."https://github.com/robbert-vdh/nih-plug.git"]
+nih_plug = { git = "https://github.com/amonisachicken/nih-plug.git", rev = "9d988faaed8c62b7f54bd98d52ca8cdf862cb788" }

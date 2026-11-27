@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  macos:
+    name: macOS (tests + dummy smoke)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Build gain standalone
+        run: cargo build --locked -p gain-example --features standalone --bin gain-standalone
+      - name: Headless dummy smoke
+        run: |
+          rm -rf "$RUNNER_TEMP/rs"
+          ./target/debug/gain-standalone --backend dummy --headless --seconds 2 \
+            --print-status --data-dir "$RUNNER_TEMP/rs" | tee "$RUNNER_TEMP/status.txt"
+          grep -q '"phase":"Running"' "$RUNNER_TEMP/status.txt"
+          test -s "$RUNNER_TEMP/rs/state.toml"
+      - name: Universal binary
+        run: |
+          cargo build --locked --release --target x86_64-apple-darwin \
+            -p gain-example --features standalone --bin gain-standalone
+          cargo build --locked --release --target aarch64-apple-darwin \
+            -p gain-example --features standalone --bin gain-standalone
+          mkdir -p dist
+          lipo -create -output dist/gain-standalone \
+            target/x86_64-apple-darwin/release/gain-standalone \
+            target/aarch64-apple-darwin/release/gain-standalone
+          lipo -info dist/gain-standalone | tee "$RUNNER_TEMP/lipo.txt"
+          grep -q "x86_64" "$RUNNER_TEMP/lipo.txt"
+          grep -q "arm64" "$RUNNER_TEMP/lipo.txt"
+      - name: Package .app
+        run: |
+          packaging/macos/make-app.sh \
+            --binary dist/gain-standalone \
+            --name "Gain Example" \
+            --app-id com.honeypieeffects.gain_example.standalone \
+            --version 0.1.0 \
+            --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-standalone
+          path: dist/*
+
+  linux:
+    name: Linux (tests + dummy/jack/Xvfb)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libasound2-dev libjack-jackd2-dev jackd2 libx11-dev libxcb1-dev \
+            libxkbcommon-dev libxrandr-dev libxi-dev libxcursor-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libvulkan-dev mesa-vulkan-drivers xvfb x11-utils imagemagick
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Build (with JACK)
+        run: cargo build --locked -p gain-example --features standalone,jack --bin gain-standalone
+      - name: Headless dummy
+        run: |
+          rm -rf /tmp/rs-dummy
+          ./target/debug/gain-standalone --backend dummy --headless --seconds 2 \
+            --print-status --data-dir /tmp/rs-dummy | tee /tmp/dummy.txt
+          grep -q '"phase":"Running"' /tmp/dummy.txt
+          grep -q '"dummy":true' /tmp/dummy.txt
+      - name: JACK dummy driver
+        run: |
+          export HOME=/tmp/jackhome; mkdir -p "$HOME"
+          jackd -r -d dummy -r 48000 -p 256 > /tmp/jackd.log 2>&1 &
+          sleep 2
+          jack_lsp | head
+          rm -rf /tmp/rs-jack
+          ./target/debug/gain-standalone --backend jack --headless --seconds 2 \
+            --print-status --data-dir /tmp/rs-jack | tee /tmp/jack.txt
+          grep -q '"backend":"JACK"' /tmp/jack.txt
+          grep -q '"callbacks":[1-9]' /tmp/jack.txt
+          pkill -f "jackd -r -d dummy" || true
+      - name: Xvfb GUI screenshot
+        run: |
+          Xvfb :99 -screen 0 1280x1024x24 > /tmp/xvfb.log 2>&1 &
+          sleep 1
+          export DISPLAY=:99 WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/dev/null
+          rm -rf /tmp/rs-gui
+          ./target/debug/gain-standalone --backend dummy --quit-after 5 \
+            --data-dir /tmp/rs-gui > /tmp/gui.log 2>&1 &
+          APP=$!
+          sleep 3
+          mkdir -p artifacts
+          import -window root artifacts/ci-linux-gui.png
+          wait "$APP"
+          test -s artifacts/ci-linux-gui.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-ci-screenshot
+          path: artifacts/ci-linux-gui.png
+
+  windows:
+    name: Windows compile check (placeholder)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check default features (no ASIO SDK)
+        run: cargo check --workspace --locked
+      - name: Note
+        run: echo "ASIO requires the ASIO SDK and is owned by the Windows developer; see packaging/windows/README.md"

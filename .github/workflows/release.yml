@@ -1,0 +1,68 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+      - name: Build + package universal app
+        run: |
+          scripts/build-macos-universal.sh \
+            --package gain-example --bin gain-standalone \
+            --name "Gain Example" \
+            --app-id com.honeypieeffects.gain_example.standalone \
+            --version "${GITHUB_REF_NAME#v}" \
+            --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build in the pinned Debian image
+        run: |
+          docker build -t rustomp-standalone-linux-dev -f packaging/linux/Dockerfile .
+          scripts/build-linux-docker.sh \
+            --package gain-example --bin gain-standalone \
+            --name "Gain Example" \
+            --app-id com.honeypieeffects.gain_example.standalone \
+            --version "${GITHUB_REF_NAME#v}" \
+            --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*
+
+  publish:
+    needs: [macos, linux]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          body: |
+            rustomp-standalone v${{ github.ref_name }}
+
+            macOS universal .app + Linux x86_64 tar.gz. Windows packaging is a
+            placeholder in this release. macOS builds are ad-hoc signed (not
+            notarized); right-click → Open on first launch.
