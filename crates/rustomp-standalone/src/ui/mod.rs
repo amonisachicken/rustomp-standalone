@@ -1063,34 +1063,51 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
 
     pub fn view(&self) -> Element<'_, Message> {
         if let Some(refused) = &self.refused {
-            return container(
+            let card = container(
                 column![
                     text("rustomp-standalone").size(11).color(ACCENT),
-                    text(self.info.name.clone()).size(26).color(TEXT),
-                    text(refused.clone()).size(14).color(ERROR),
+                    text(self.info.name.clone()).size(24).color(TEXT),
+                    text(refused.clone())
+                        .size(13)
+                        .color(ERROR)
+                        .width(Length::Fill),
                     text(
                         "Close this window after quitting the other instance, or start with \
                          --allow-multi if you really need two."
                     )
                     .size(11)
-                    .color(MUTED),
+                    .color(MUTED)
+                    .width(Length::Fill),
                     button(text("Quit").size(13))
                         .on_press(Message::Quit)
                         .padding([8, 16])
                         .style(secondary_button),
                 ]
                 .spacing(12)
-                .align_x(Alignment::Center),
+                .align_x(Alignment::Center)
+                .width(Length::Fill),
             )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
+            .width(Length::Fixed(560.0))
+            .padding(24)
             .style(|_theme| container::Style {
-                background: Some(BG.into()),
+                background: Some(PANEL.into()),
+                border: Border {
+                    color: Color::from_rgb(0.25, 0.26, 0.30),
+                    width: 1.0,
+                    radius: 10.0.into(),
+                },
                 ..Default::default()
-            })
-            .into();
+            });
+            return container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(|_theme| container::Style {
+                    background: Some(BG.into()),
+                    ..Default::default()
+                })
+                .into();
         }
 
         let editor_width = self.editor_size.0;
@@ -1390,8 +1407,9 @@ pub(crate) fn run_refusal_screen<P: nih_plug::prelude::Plugin>(
     sidebar_width: u32,
     message: String,
 ) -> Result<(), String> {
-    let total_w = (editor_size.0 as f32 + sidebar_width as f32).max(640.0);
-    let total_h = (editor_size.1 as f32 + STATUS_H).max(360.0);
+    let _ = (editor_size, sidebar_width);
+    let total_w = 640.0f32;
+    let total_h = 380.0f32;
     let options = ShellOptions::<P> {
         shared,
         host: None,

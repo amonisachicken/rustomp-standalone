@@ -56,6 +56,8 @@ cargo build -p gain-example --features standalone,jack --bin gain-standalone
 
 - **Linux X11**：Xvfb 下真实截图（`docs/assets/standalone-gain-linux.png`），父窗口
   800×600，子窗口 `Gain Example` 460×240 + shell 800×600。
+- **单实例拒绝 UI**：Xvfb 下第二个实例显示 640×380 的拒绝窗口，
+  见 `docs/assets/refusal-ui.png`；退出码 3。
 - **macOS**：`NSApplication.windows()` → `contentView().subviews()` 探针，输出
   `2 child view(s)`（800×600 shell、460×240 editor）；iced/wgpu Metal compositor
   创建成功、100 ms tick 持续。屏幕录制 TCC 未授权，未抓像素截图。
