@@ -128,16 +128,20 @@ pub fn run_with_exit_code<P: Plugin>(info: AppInfo) -> i32 {
 
     let defaults = AudioSettings::default_for_plugin::<P>();
     let mut loaded = persistence::load_audio_settings(&paths, defaults.clone());
-    // A layout index can become stale after the plugin adds/removes layouts.
+    // A layout index can become stale after the plugin adds/removes layouts. Do
+    // not silently fall back to the first layout: it may enable an input the
+    // user did not expect. The engine reports the invalid config and the
+    // settings UI lets the user pick a valid layout (FR-05).
     if loaded.value.layout_index >= layouts.len() {
         loaded.warnings.push(format!(
-            "audio.toml referenced layout {} but the plugin declares {}; using the first layout.",
+            "audio.toml referenced layout {} but the plugin declares {}; choose a layout and \
+             press Apply.",
             loaded.value.layout_index,
             layouts.len()
         ));
-        loaded.value.layout_index = 0;
+    } else {
+        loaded.value.sync_layout_label(&layouts);
     }
-    loaded.value.sync_layout_label(&layouts);
 
     let state = persistence::load_parameter_state(&paths, &info.app_id);
     let mut startup_warnings: Vec<String> = loaded.warnings;

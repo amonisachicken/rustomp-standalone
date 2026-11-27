@@ -8,6 +8,7 @@
 //! auto-connected to `system:capture_*` / `system:playback_*` when available and
 //! otherwise left unconnected (silence, with a warning in the log).
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use jack::{
@@ -82,6 +83,7 @@ impl JackClient {
         }
 
         let stats = StreamStats::new();
+        let current_rate = Arc::new(AtomicU32::new(sample_rate));
         let max_block = (buffer_size as usize).max(64) * 2;
         let renderer = Renderer::new(
             host.clone(),
@@ -103,6 +105,7 @@ impl JackClient {
             .activate_async(
                 JackNotifications {
                     stats: stats.clone(),
+                    sample_rate: current_rate,
                 },
                 process,
             )
@@ -166,6 +169,7 @@ impl JackClient {
 /// control thread can stop and reconnect (FR-34).
 struct JackNotifications {
     stats: Arc<StreamStats>,
+    sample_rate: Arc<AtomicU32>,
 }
 
 impl NotificationHandler for JackNotifications {
@@ -175,9 +179,16 @@ impl NotificationHandler for JackNotifications {
     }
 
     fn sample_rate(&mut self, _client: &Client, sample_rate: jack::Frames) -> Control {
-        self.stats.push_error(format!(
-            "JACK server changed its sample rate to {sample_rate} Hz; reapply the audio settings"
-        ));
+        let new_rate = sample_rate as u32;
+        // The callback is also delivered once during activation with the
+        // current rate; only a real change needs a restart.
+        let previous = self.sample_rate.swap(new_rate, Ordering::Relaxed);
+        if previous != 0 && previous != new_rate {
+            self.stats.push_error(format!(
+                "JACK server changed its sample rate from {previous} to {new_rate} Hz; reapply \
+                 the audio settings"
+            ));
+        }
         Control::Continue
     }
 }
