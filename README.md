@@ -274,6 +274,11 @@ tar.gz 里包含 `bin/`、`.desktop`、512 px 图标、`install.sh`、README、S
 
 ---
 
+## 发布
+
+[v0.1.0](https://github.com/amonisachicken/rustomp-standalone/releases/tag/v0.1.0)：
+macOS universal `.app`（ad-hoc）+ Linux x86_64 tar.gz（JACK-enabled）+ SHA256。
+
 ## 参考接入
 
 Tube Heater 的 standalone 接入在独立分支：

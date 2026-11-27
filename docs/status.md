@@ -69,7 +69,16 @@
 9. universal 的 arm64 slice 未在本机运行验证。
 10. `state.toml` 的 enum 字符串 id 支持取决于插件是否给 enum 定义 id；TOML 仍以索引写出。
 
-## 5. 下一步
+## 5. 发布
+
+- GitHub Release：<https://github.com/amonisachicken/rustomp-standalone/releases/tag/v0.1.0>
+  - `gain-example-0.1.0-macOS.tar.gz`（universal `.app`，ad-hoc）
+  - `gain-example-0.1.0-Linux-x86_64.tar.gz`（JACK-enabled，含 `.desktop`/图标/install.sh）
+  - 两个 `.sha256`
+- CI：Linux（测试 + dummy/JACK + Xvfb）与 Windows `cargo check` 已通过；
+  macOS runner 在本环境长期排队，未在 CI 上完成一次 macOS run（本机已验证）。
+
+## 6. 下一步
 
 - [x] Tube Heater 真实接入：`tube-heater` 仓库 `standalone` 分支（v0.1.0 tag 依赖），headless + GUI 已验证
 - [ ] macOS arm64 真机 / CI universal 产物
