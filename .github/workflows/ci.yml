@@ -84,6 +84,7 @@ jobs:
           grep -q '"dummy":true' /tmp/dummy.txt
       - name: JACK dummy driver
         run: |
+          sudo mount -o remount,size=1G /dev/shm || true
           export HOME=/tmp/jackhome; mkdir -p "$HOME"
           jackd -r -d dummy -r 48000 -p 256 > /tmp/jackd.log 2>&1 &
           sleep 2
