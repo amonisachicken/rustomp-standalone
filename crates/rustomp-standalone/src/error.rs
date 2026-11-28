@@ -76,21 +76,21 @@ pub(crate) enum AudioError {
     BuildStream {
         side: &'static str,
         #[source]
-        source: cpal::BuildStreamError,
+        source: cpal::Error,
     },
 
     #[error("{side} stream could not be started: {source}")]
     PlayStream {
         side: &'static str,
         #[source]
-        source: cpal::PlayStreamError,
+        source: cpal::Error,
     },
 
     #[error("could not enumerate audio devices: {0}")]
-    Enumerate(#[from] cpal::DevicesError),
+    Enumerate(#[from] cpal::Error),
 
     #[error("could not read the device configuration: {0}")]
-    DeviceConfig(#[from] cpal::SupportedStreamConfigsError),
+    DeviceConfig(cpal::Error),
 
     #[error("the audio host API is unavailable: {0}")]
     HostUnavailable(String),
@@ -113,15 +113,16 @@ impl AudioError {
     /// unplugged / backend temporarily gone) as opposed to a permanently
     /// invalid request.
     pub(crate) fn retriable(&self) -> bool {
-        matches!(
-            self,
+        match self {
+            AudioError::BuildStream { source, .. } | AudioError::PlayStream { source, .. } => {
+                cpal_error_is_transient(source)
+            }
             AudioError::DeviceMissing { .. }
-                | AudioError::BuildStream { .. }
-                | AudioError::PlayStream { .. }
-                | AudioError::EngineStopped(_)
-                | AudioError::NoBackend
-                | AudioError::HostUnavailable(_)
-        )
+            | AudioError::EngineStopped(_)
+            | AudioError::NoBackend
+            | AudioError::HostUnavailable(_) => true,
+            _ => false,
+        }
     }
 
     /// Map an internal error to text the user can act on.
@@ -192,4 +193,19 @@ impl AudioError {
             }
         }
     }
+}
+
+/// CPAL errors that can disappear on their own (unplug/replug, driver busy,
+/// ASIO reset after changing the driver control panel) instead of requiring a
+/// different configuration.
+fn cpal_error_is_transient(error: &cpal::Error) -> bool {
+    use cpal::ErrorKind;
+    matches!(
+        error.kind(),
+        ErrorKind::DeviceBusy
+            | ErrorKind::DeviceNotAvailable
+            | ErrorKind::DeviceChanged
+            | ErrorKind::StreamInvalidated
+            | ErrorKind::HostUnavailable
+    )
 }

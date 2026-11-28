@@ -52,6 +52,9 @@ raw-window-handle = { workspace = true }
 [features]
 default = []
 standalone = ["dep:rustomp-standalone"]
+# Opt-in Windows ASIO backend. Forwards to the framework feature; requires the
+# ASIO SDK at build time (see packaging/windows/README.md).
+asio = ["rustomp-standalone/asio"]
 
 [[bin]]
 name = "gain-standalone"

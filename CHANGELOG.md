@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.3.0] — 2026-11-28
+
+### Added
+
+- **Windows 平台支持（WASAPI shared）**：`cargo test --workspace` 39 项通过；
+  默认构建不需要 ASIO SDK。
+- **ASIO 后端（opt-in `asio` feature）**：真实 Scarlett Solo 3rd Gen 上验证
+  44.1/48/88.2/96 kHz 与 64–1024 帧；输入/输出共用同一驱动，L/R 路由沿用通用
+  stereo 渲染器。
+- Windows 无控制台子系统；从终端启动时重挂父控制台，`--headless/--print-status`
+  输出仍可用（`win_console.rs`）。
+- ASIO 驱动控制面板：`ASIOControlPanel` 经 vendored `asio-sys` 暴露，设置栏新增
+  “Open ASIO driver panel” 按钮。
+- 切换后端时按**草稿后端**异步枚举设备：在设备选择器里切到 ASIO 后立即列出
+  Focusrite/ASIO 驱动（无需先 Apply），并清空旧后端的设备 id。
+- Windows 打包：`scripts/build-windows.sh` + `packaging/windows/make-zip.sh`
+  产出 exe + README.txt（SmartScreen/VC++ 运行时/数据路径/ASIO 说明）+
+  SHA256SUMS + zip。
+- Windows CI job：测试、默认构建、dummy 无头 smoke、zip 打包并上传 artifact；
+  release workflow 增加 Windows 产物。
+- `vendor/asio-sys`（0.4.0 + 三处补丁，见 `vendor/asio-sys/PATCH.md`）。
+
+### Changed
+
+- **CPAL 0.15 → 0.18.2**：统一 `cpal::Error`、`StreamConfig` 按值、稳定设备
+  `description()`、I24 采样格式、ASIO 双 stream 共享驱动缓冲与驱动事件
+  （reset/resync/xrun）。
+- 插件初始化改用后端实际接受的格式（采样率/周期）后再 `play()`；WASAPI 的固定
+  系统周期会被如实上报并写回 `audio.toml`，请求值不生效时 UI 给出提示。
+- 输入/输出流错误分类：`Xrun` 只累加计数，不再触发断流/重连；设备丢失/配置错误
+  才进入错误/重连状态。
+- Win32 editor 在 iced shell 之后创建并显式置顶，修复 editor 被子窗口完全覆盖。
+- Rust 最低版本 1.80 → 1.85（CPAL 0.18）。
+- 版本 `0.2.0` → `0.3.0`；文档与打包示例同步。
+
+### Fixed
+
+- 重复 Apply / 流重建时旧回调继续写入导致的爆音与设备耗尽（`CpalStreams` 保持
+  shutdown + pause 语义）。
+- WASAPI 回调块大于预分配上限时的越界 panic：渲染器现在返回实际帧数，回调其余
+  部分填静音，并预留 8192 帧。
+- ASIO stream 运行期间设备枚举把目录清空、误判设备丢失；ASIO 运行中暂停枚举。
+- 修复“ASIO 版本里看不到 Scarlett ASIO 设备”：设备列表原来只跟随**正在运行**的后端，
+  切到 ASIO 时仍显示 WASAPI 设备，Apply 又被 WASAPI 的 44.1 kHz 限制挡住。现在
+  UI 按草稿后端预枚举，Apply 用该后端的 catalog 打开，成功后清除瞬时提示。
+
+### Verification
+
+- Windows 10 19044 + VS 2022 Build Tools + Rust 1.99.1 MSVC。
+- Focusrite USB ASIO 4.15.0.432 / Scarlett Solo 3rd Gen：ASIO 矩阵全部 Running、
+  xruns 0；2048 帧按驱动上限 1024 拒绝。
+- GUI 截图：800×600 父窗口 + 460×240 editor + ASIO 状态栏。
+- 单实例退出码 3；audio.toml/state.toml 保存恢复；zip + SHA256 产物。
+- 详见 `packaging/windows/README.md`。
+
 ## [0.2.0] — 2026-11-28
 
 ### Added

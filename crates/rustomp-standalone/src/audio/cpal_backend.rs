@@ -24,7 +24,7 @@ use crate::settings::{AudioSettings, BackendKind, DeviceId, LayoutChoice};
 use crate::status::{ActualFormat, DeviceCatalog};
 
 /// How many periods of input audio the hand-off ring can hold.
-const RING_PERIODS: usize = 8;
+const RING_PERIODS: usize = 16;
 
 /// One opened CPAL engine. Must stay alive; dropping it stops the streams.
 pub(crate) struct CpalStreams {
@@ -50,6 +50,27 @@ impl Drop for CpalStreams {
             let _ = input.pause();
         }
         let _ = self._output.pause();
+    }
+}
+
+impl CpalStreams {
+    /// Start both callbacks. Streams are built paused so the engine can
+    /// initialize the plugin with the format the device actually accepted
+    /// before the first callback runs.
+    pub(crate) fn play(&self) -> Result<(), AudioError> {
+        self._output
+            .play()
+            .map_err(|source| AudioError::PlayStream {
+                side: "output",
+                source,
+            })?;
+        if let Some(input) = &self._input {
+            input.play().map_err(|source| AudioError::PlayStream {
+                side: "input",
+                source,
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -95,12 +116,17 @@ pub(crate) fn open<P: Plugin>(
     let (producer, consumer) = RingBuffer::<f32>::new(ring_capacity);
     let mut producer = Some(producer);
     if let Some(producer) = producer.as_mut() {
-        for _ in 0..(plan.buffer_size as usize * input_channels) {
+        // Two periods: some backends deliver two engine periods per callback,
+        // and starting with only one would report a spurious underrun.
+        for _ in 0..(plan.buffer_size as usize * 2 * input_channels) {
             let _ = producer.push(0.0);
         }
     }
 
-    let max_block = plan.buffer_size as usize * 2;
+    // Preallocate for the largest block any backend may deliver. WASAPI shared
+    // mode can hand the callback two engine periods even when one was
+    // requested; growing later would allocate on the realtime thread.
+    let max_block = 8192;
     let renderer = Renderer::new(
         host.clone(),
         layout.audio_io_layout,
@@ -124,20 +150,15 @@ pub(crate) fn open<P: Plugin>(
     let _input = match &plan.input {
         Some(input) => {
             let producer = producer.expect("input producer");
-            let stream = build_input_stream(
+            Some(build_input_stream(
                 &input.device,
-                &input.config,
+                input.config,
                 input.format,
                 producer,
                 stats.clone(),
                 input_channels,
                 shutdown.clone(),
-            )?;
-            stream.play().map_err(|source| AudioError::PlayStream {
-                side: "input",
-                source,
-            })?;
-            Some(stream)
+            )?)
         }
         None => None,
     };
@@ -145,23 +166,27 @@ pub(crate) fn open<P: Plugin>(
     let output_plan = &plan.output;
     let output_stream = build_output_stream(
         &output_plan.device,
-        &output_plan.config,
+        output_plan.config,
         output_plan.format,
         renderer.clone(),
         stats.clone(),
         shutdown.clone(),
     )?;
-    output_stream
-        .play()
-        .map_err(|source| AudioError::PlayStream {
-            side: "output",
-            source,
-        })?;
+
+    // The backend may round the requested period up (WASAPI shared mode) or
+    // deliver a larger block than configured. Ask the stream what it really
+    // uses and report/initialize with that value.
+    let output_buffer = output_stream.buffer_size().unwrap_or(plan.buffer_size);
+    let input_buffer = _input
+        .as_ref()
+        .and_then(|stream| stream.buffer_size().ok())
+        .unwrap_or(output_buffer);
+    let actual_buffer = output_buffer.max(input_buffer);
 
     let plugin_latency = host
         .latency_samples
         .load(std::sync::atomic::Ordering::Relaxed);
-    let buffer_ms = plan.buffer_size as f32 / plan.sample_rate as f32 * 1000.0;
+    let buffer_ms = actual_buffer as f32 / plan.sample_rate as f32 * 1000.0;
     // One buffer for capture and one for playback, plus the plugin's reported
     // latency. This is an estimate, not a measured round trip.
     let latency_ms = buffer_ms * 2.0 + plugin_latency as f32 / plan.sample_rate as f32 * 1000.0;
@@ -181,7 +206,7 @@ pub(crate) fn open<P: Plugin>(
             input_device: plan.input.as_ref().map(|input| input.id.label()),
             output_device: plan.output.id.label(),
             sample_rate: plan.sample_rate,
-            buffer_size: plan.buffer_size,
+            buffer_size: actual_buffer,
             input_channels: input_channels as u32,
             output_channels: output_channels as u32,
             layout_label: layout.label.clone(),
@@ -216,31 +241,66 @@ fn resolve_plan(
     let sample_rate = settings.sample_rate;
     let buffer_size = settings.buffer_size;
 
-    let input_id = settings.input_device.clone().or_else(|| {
-        if layout.has_input() {
+    let output_id = settings
+        .output_device
+        .clone()
+        .or_else(|| {
+            // ASIO has one driver for both directions: if only the input was
+            // chosen explicitly, use the same driver for the output.
+            if backend == BackendKind::Asio {
+                settings.input_device.clone()
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
             catalog
-                .inputs
+                .outputs
                 .iter()
                 .find(|device| device.is_default)
                 .map(|device| device.id.clone())
-        } else {
-            None
-        }
-    });
-    let output_id = settings.output_device.clone().or_else(|| {
-        catalog
-            .outputs
-            .iter()
-            .find(|device| device.is_default)
-            .map(|device| device.id.clone())
-            .or_else(|| catalog.outputs.first().map(|device| device.id.clone()))
-    });
+                .or_else(|| catalog.outputs.first().map(|device| device.id.clone()))
+        });
 
     let output_id = output_id.ok_or_else(|| AudioError::DeviceMissing {
         side: "output",
         name: "system default".to_owned(),
     })?;
+
+    let input_id = settings.input_device.clone().or_else(|| {
+        if !layout.has_input() {
+            None
+        } else if backend == BackendKind::Asio {
+            // Default the input to the selected ASIO output driver instead of
+            // the global default, which may be a different ASIO driver.
+            Some(output_id.clone())
+        } else {
+            catalog
+                .inputs
+                .iter()
+                .find(|device| device.is_default)
+                .map(|device| device.id.clone())
+        }
+    });
+
+    // ASIO can only load one driver at a time. Selecting different input and
+    // output drivers cannot work; report it before touching the driver instead
+    // of failing later with a confusing "device in use" error.
+    if backend == BackendKind::Asio {
+        if let Some(input) = &input_id {
+            if input.name != output_id.name || input.instance != output_id.instance {
+                return Err(AudioError::InvalidSettings(format!(
+                    "ASIO can only load one driver at a time, but the input uses \"{}\" and the \
+                     output uses \"{}\". Select the same ASIO device for both.",
+                    input.label(),
+                    output_id.label()
+                )));
+            }
+        }
+    }
+
     let output_device = find_device(&host, &output_id, Direction::Output)?;
+    let strict_buffer = backend == BackendKind::Asio;
     let output_config = choose_config(
         &output_device,
         Direction::Output,
@@ -248,9 +308,12 @@ fn resolve_plan(
         sample_rate,
         buffer_size,
         &output_id.label(),
+        strict_buffer,
     )?;
 
-    let input = if layout.has_input() {
+    let mut input = None;
+    let mut input_buffer = output_config.buffer_size;
+    if layout.has_input() {
         let input_id = input_id.ok_or_else(|| AudioError::DeviceMissing {
             side: "input",
             name: "system default".to_owned(),
@@ -261,18 +324,19 @@ fn resolve_plan(
             Direction::Input,
             settings.input_l.max(settings.input_r),
             sample_rate,
-            buffer_size,
+            output_config.buffer_size,
             &input_id.label(),
+            strict_buffer,
         )?;
-        Some(DevicePlan {
+        input_buffer = config.buffer_size;
+        input = Some(DevicePlan {
             device,
             id: input_id,
             config: config.config,
             format: config.format,
-        })
-    } else {
-        None
-    };
+        });
+    }
+    let plan_buffer_size = output_config.buffer_size.max(input_buffer);
 
     Ok(Plan {
         input,
@@ -284,7 +348,7 @@ fn resolve_plan(
         },
         backend,
         sample_rate,
-        buffer_size,
+        buffer_size: plan_buffer_size,
     })
 }
 
@@ -321,8 +385,10 @@ fn find_device(
     };
     let mut instance = 0u32;
     for device in devices.drain(..) {
-        let Ok(name) = device.name() else { continue };
-        if name != id.name {
+        let Ok(description) = device.description() else {
+            continue;
+        };
+        if description.name() != id.name {
             continue;
         }
         if instance == id.instance {
@@ -342,6 +408,10 @@ fn find_device(
 struct ChosenConfig {
     config: StreamConfig,
     format: SampleFormat,
+    /// Period size actually requested from the backend. WASAPI shared mode
+    /// exposes the system period as the only supported size, so this can differ
+    /// from the size in `audio.toml`.
+    buffer_size: u32,
 }
 
 fn choose_config(
@@ -351,6 +421,7 @@ fn choose_config(
     sample_rate: u32,
     buffer_size: u32,
     device_label: &str,
+    strict_buffer: bool,
 ) -> Result<ChosenConfig, AudioError> {
     let configs: Vec<SupportedStreamConfigRange> = match direction {
         Direction::Input => device
@@ -363,39 +434,57 @@ fn choose_config(
             .collect(),
     };
 
-    let mut candidates: Vec<(u16, SampleFormat, SupportedBufferSize)> = Vec::new();
+    let mut candidates: Vec<(u16, SampleFormat, u32)> = Vec::new();
+    let mut buffer_ranges: Vec<(u32, u32)> = Vec::new();
     for config in configs {
         let channels = config.channels();
         if channels < requested_channels as u16 {
             continue;
         }
-        if sample_rate < config.min_sample_rate().0 || sample_rate > config.max_sample_rate().0 {
+        if sample_rate < config.min_sample_rate() || sample_rate > config.max_sample_rate() {
             continue;
         }
-        if let SupportedBufferSize::Range { min, max } = config.buffer_size() {
-            if buffer_size < *min || buffer_size > *max {
-                continue;
+        let offered_buffer = match config.buffer_size() {
+            SupportedBufferSize::Range { min, max } => {
+                buffer_ranges.push((*min, *max));
+                if buffer_size < *min || buffer_size > *max {
+                    if strict_buffer {
+                        // ASIO: a period size the driver did not report must be a
+                        // visible error, not a silent substitution.
+                        continue;
+                    }
+                    // WASAPI shared mode / CoreAudio can only run at the period
+                    // the platform chose. Clamp to it and report the actual
+                    // size in the UI.
+                    buffer_size.clamp(*min, *max)
+                } else {
+                    buffer_size
+                }
             }
-        }
-        candidates.push((channels, config.sample_format(), *config.buffer_size()));
+            _ => buffer_size,
+        };
+        candidates.push((channels, config.sample_format(), offered_buffer));
     }
 
     if candidates.is_empty() {
         let mut supported_rates = Vec::new();
         let mut supported_channels = Vec::new();
-        for config in configs_ref(&device, direction) {
+        for config in configs_ref(device, direction) {
             supported_channels.push(config.channels());
-            supported_rates.push(config.min_sample_rate().0);
-            supported_rates.push(config.max_sample_rate().0);
+            supported_rates.push(config.min_sample_rate());
+            supported_rates.push(config.max_sample_rate());
         }
         supported_rates.sort_unstable();
         supported_rates.dedup();
         supported_channels.sort_unstable();
         supported_channels.dedup();
+        buffer_ranges.sort_unstable();
+        buffer_ranges.dedup();
         return Err(AudioError::InvalidSettings(format!(
             "{device_label}: no configuration supports {sample_rate} Hz, {requested_channels} \
-             channel(s) and a {buffer_size} frame buffer (offered rates: {:?}, channels: {:?})",
-            supported_rates, supported_channels
+             channel(s) and a {buffer_size} frame buffer (offered rates: {:?}, channels: {:?}, \
+             buffer ranges: {:?})",
+            supported_rates, supported_channels, buffer_ranges
         )));
     }
 
@@ -407,14 +496,18 @@ fn choose_config(
             format_rank(*format),
         )
     });
-    let (device_channels, format, _) = candidates[0];
+    let (device_channels, format, actual_buffer) = candidates[0];
     let config = StreamConfig {
         channels: device_channels,
-        sample_rate: cpal::SampleRate(sample_rate),
-        buffer_size: BufferSize::Fixed(buffer_size),
+        sample_rate,
+        buffer_size: BufferSize::Fixed(actual_buffer),
     };
 
-    Ok(ChosenConfig { config, format })
+    Ok(ChosenConfig {
+        config,
+        format,
+        buffer_size: actual_buffer,
+    })
 }
 
 fn configs_ref(device: &Device, direction: Direction) -> Vec<SupportedStreamConfigRange> {
@@ -446,9 +539,28 @@ fn format_rank(format: SampleFormat) -> u8 {
     }
 }
 
+/// Classify a CPAL stream error. Xruns are counted and the stream keeps
+/// running (every backend reports them through the same error callback);
+/// losing the device or a configuration error is fatal for the stream and is
+/// surfaced to the control thread.
+fn handle_stream_error(stats: &StreamStats, side: &'static str, error: cpal::Error) {
+    match error.kind() {
+        cpal::ErrorKind::Xrun => {
+            stats
+                .xruns
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        cpal::ErrorKind::RealtimeDenied => {
+            // Not fatal: audio still runs without realtime priority.
+            log::warn!("{side} stream was not promoted to realtime priority: {error}");
+        }
+        _ => stats.push_error(format!("{side} stream error: {error}")),
+    }
+}
+
 fn build_input_stream(
     device: &Device,
-    config: &StreamConfig,
+    config: StreamConfig,
     format: SampleFormat,
     producer: Producer<f32>,
     stats: Arc<StreamStats>,
@@ -457,9 +569,7 @@ fn build_input_stream(
 ) -> Result<Stream, AudioError> {
     let error_callback = {
         let stats = stats.clone();
-        move |error: cpal::StreamError| {
-            stats.push_error(format!("input stream error: {error}"));
-        }
+        move |error: cpal::Error| handle_stream_error(&stats, "input", error)
     };
     let device_channels = config.channels as usize;
 
@@ -508,6 +618,8 @@ fn build_input_stream(
         i8,
         SampleFormat::I16,
         i16,
+        SampleFormat::I24,
+        cpal::I24,
         SampleFormat::I32,
         i32,
         SampleFormat::I64,
@@ -529,7 +641,7 @@ fn build_input_stream(
 
 fn build_output_stream<P: Plugin>(
     device: &Device,
-    config: &StreamConfig,
+    config: StreamConfig,
     format: SampleFormat,
     renderer: Arc<parking_lot::Mutex<Renderer<P>>>,
     stats: Arc<StreamStats>,
@@ -537,9 +649,7 @@ fn build_output_stream<P: Plugin>(
 ) -> Result<Stream, AudioError> {
     let error_callback = {
         let stats = stats.clone();
-        move |error: cpal::StreamError| {
-            stats.push_error(format!("output stream error: {error}"));
-        }
+        move |error: cpal::Error| handle_stream_error(&stats, "output", error)
     };
     let device_channels = config.channels as usize;
 
@@ -559,11 +669,18 @@ fn build_output_stream<P: Plugin>(
                                     }
                                     let frames = data.len() / device_channels;
                                     let mut renderer = renderer.lock();
-                                    renderer.render(frames);
+                                    let rendered = renderer.render(frames);
                                     let output = renderer.output();
                                     let output_channels = renderer.main_output_channels();
-                                    for (frame_index, frame) in
-                                        data.chunks_mut(device_channels).enumerate()
+                                    // The backend may deliver a block larger
+                                    // than the renderer's maximum; leave the
+                                    // remainder silent instead of indexing out
+                                    // of bounds.
+                                    data.fill(<$ty as Sample>::from_sample(0.0));
+                                    for (frame_index, frame) in data
+                                        .chunks_mut(device_channels)
+                                        .enumerate()
+                                        .take(rendered)
                                     {
                                         for (channel, device_sample) in
                                             frame.iter_mut().enumerate()
@@ -602,6 +719,8 @@ fn build_output_stream<P: Plugin>(
         i8,
         SampleFormat::I16,
         i16,
+        SampleFormat::I24,
+        cpal::I24,
         SampleFormat::I32,
         i32,
         SampleFormat::I64,

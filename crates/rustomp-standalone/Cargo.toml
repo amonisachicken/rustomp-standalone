@@ -42,6 +42,10 @@ fs2 = { workspace = true }
 atomic_float = { workspace = true }
 ctrlc = { workspace = true }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+# Only used behind the `asio` feature, to open the driver control panel.
+asio-sys = { version = "0.4", optional = true }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 iced_baseview = { workspace = true, features = ["x11"] }
 x11rb = { workspace = true }
@@ -56,7 +60,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["NSA
 [features]
 default = []
 # Windows ASIO through CPAL. Requires the ASIO SDK; intentionally opt-in.
-asio = ["cpal/asio"]
+asio = ["cpal/asio", "dep:asio-sys"]
 
 [dev-dependencies]
 tempfile = "3"

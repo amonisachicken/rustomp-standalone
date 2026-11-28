@@ -31,6 +31,14 @@ const DEVICE_CHECK_INTERVAL: Duration = Duration::from_millis(1000);
 /// Interval between full device catalog refreshes.
 const CATALOG_REFRESH_INTERVAL: Duration = Duration::from_millis(2000);
 
+/// `Auto` resolves to the platform CPAL host; everything else is unchanged.
+pub(crate) fn resolve_backend(backend: BackendKind) -> BackendKind {
+    match backend {
+        BackendKind::Auto => BackendKind::Cpal,
+        other => other,
+    }
+}
+
 #[allow(dead_code)]
 enum ActiveBackend {
     Cpal(CpalStreams),
@@ -59,7 +67,16 @@ pub(crate) struct Engine<P: Plugin> {
     active: Option<ActiveBackend>,
     stats: Option<Arc<StreamStats>>,
     actual: Option<ActualFormat>,
+    /// Catalog for the backend the engine is actually using. Device presence,
+    /// defaults and stream opening are resolved against this one.
     catalog: crate::status::DeviceCatalog,
+    /// Catalog for the backend selected in the settings draft (may differ from
+    /// `catalog` while the user is previewing another backend). Only the UI
+    /// reads this.
+    ui_catalog: crate::status::DeviceCatalog,
+    /// Backend whose devices the UI wants to see; `None` means "follow the
+    /// effective settings".
+    preview_backend: Option<BackendKind>,
     last_catalog_refresh: Instant,
     last_device_check: Instant,
     initialized: bool,
@@ -88,6 +105,8 @@ impl<P: Plugin> Engine<P> {
             stats: None,
             actual: None,
             catalog: crate::status::DeviceCatalog::default(),
+            ui_catalog: crate::status::DeviceCatalog::default(),
+            preview_backend: None,
             last_catalog_refresh: Instant::now() - CATALOG_REFRESH_INTERVAL,
             last_device_check: Instant::now() - DEVICE_CHECK_INTERVAL,
             initialized: false,
@@ -123,6 +142,28 @@ impl<P: Plugin> Engine<P> {
                     self.refresh_catalog();
                     self.publish_current_phase();
                 }
+                Ok(UiCommand::PreviewBackend(backend)) => {
+                    self.preview_backend = Some(backend);
+                    {
+                        let mut status = self.shared.status.write();
+                        if status
+                            .notice
+                            .as_deref()
+                            .is_some_and(|notice| notice.starts_with("The backend runs at"))
+                        {
+                            status.notice = None;
+                        }
+                    }
+                    self.refresh_catalog();
+                    // If the preview backend cannot be enumerated (driver not
+                    // installed / held by another app), surface that instead of
+                    // an empty device picker with no explanation.
+                    if let Some(error) = self.ui_catalog.error.clone() {
+                        self.set_error(Some(error));
+                    }
+                    self.publish_current_phase();
+                }
+                Ok(UiCommand::OpenAsioPanel) => self.open_asio_panel(),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => stop = true,
             }
@@ -175,6 +216,15 @@ impl<P: Plugin> Engine<P> {
                 settings.input_device = None;
             }
             settings.sync_layout_label(&self.layouts);
+        }
+
+        // Defaults are resolved against the catalog of the backend being
+        // applied. The UI may have previewed that backend without it being the
+        // running one, in which case `self.catalog` still belongs to the old
+        // backend.
+        let requested = resolve_backend(self.forced_backend.unwrap_or(settings.backend));
+        if requested != BackendKind::Dummy && resolve_backend(self.catalog.backend) != requested {
+            self.catalog = catalog::enumerate(requested);
         }
 
         let previous = self.effective.clone();
@@ -257,19 +307,60 @@ impl<P: Plugin> Engine<P> {
             resolved.input_device = None;
         }
 
+        // A failed ASIO enumeration usually means "no driver installed" or
+        // "another application holds every driver". Surface that instead of the
+        // generic "selected device is missing" message.
+        if backend == BackendKind::Asio {
+            if let Some(catalog_error) = &self.catalog.error {
+                return Err(AudioError::HostUnavailable(catalog_error.to_diagnostics()));
+            }
+        }
+
         match backend {
             BackendKind::Cpal | BackendKind::Asio => {
-                self.initialize_plugin(&layout, settings.sample_rate, settings.buffer_size)?;
                 let streams = super::cpal_backend::open(
                     self.host.clone(),
                     &resolved,
-                    layout,
+                    layout.clone(),
                     &self.catalog,
                     backend,
                 )?;
+                // Streams are built paused. Initialize the plugin with the
+                // format the backend actually accepted (WASAPI shared mode can
+                // adjust the period size) before the first callback runs.
+                self.initialize_plugin(
+                    &layout,
+                    streams.actual.sample_rate,
+                    streams.actual.buffer_size,
+                )?;
+                if let Err(error) = streams.play() {
+                    self.initialized = false;
+                    return Err(error);
+                }
                 resolved.input_device = streams.input_id.clone();
                 resolved.output_device = Some(streams.output_id.clone());
                 resolved.sync_layout_label(&self.layouts);
+                if streams.actual.buffer_size != settings.buffer_size {
+                    let message = format!(
+                        "The backend runs at {} frames per period (requested {}). The actual \
+                         period is used and saved.",
+                        streams.actual.buffer_size, settings.buffer_size
+                    );
+                    log::warn!("{message}");
+                    self.shared.status.write().notice = Some(message);
+                } else {
+                    // Drop a previous "period was adjusted" notice; it no
+                    // longer describes the current stream.
+                    let mut status = self.shared.status.write();
+                    if status
+                        .notice
+                        .as_deref()
+                        .is_some_and(|notice| notice.starts_with("The backend runs at"))
+                    {
+                        status.notice = None;
+                    }
+                }
+                resolved.buffer_size = streams.actual.buffer_size;
                 let actual = streams.actual.clone();
                 let stats = streams.stats.clone();
                 Ok(Opened {
@@ -344,6 +435,11 @@ impl<P: Plugin> Engine<P> {
         self.active = Some(opened.backend);
         self.effective = opened.settings;
         self.reconnect = None;
+        // Apply committed: the draft backend is now the running backend. Drop
+        // the preview override so periodic refreshes and presence checks follow
+        // the effective settings again.
+        self.preview_backend = None;
+        self.ui_catalog = self.catalog.clone();
         self.host.clear_process_failure();
         if self.forced_backend.is_none() {
             if let Err(error) =
@@ -507,6 +603,12 @@ impl<P: Plugin> Engine<P> {
         if actual.backend != BackendKind::Cpal && actual.backend != BackendKind::Asio {
             return;
         }
+        // `catalog` normally describes the running backend. It can briefly
+        // describe a different one after a failed Apply while a preview is
+        // active; never interpret that as a disconnected device.
+        if resolve_backend(self.catalog.backend) != resolve_backend(actual.backend) {
+            return;
+        }
         let input_missing = self
             .effective
             .input_device
@@ -559,6 +661,12 @@ impl<P: Plugin> Engine<P> {
         if self.catalog.error.is_some() {
             return false;
         }
+        // While the UI previews another backend, `catalog` may temporarily
+        // describe it. Do not use that list to decide whether the running
+        // backend's device is present; the next refresh restores it.
+        if resolve_backend(self.catalog.backend) != resolve_backend(self.effective.backend) {
+            return true;
+        }
         let input_ok = self
             .effective
             .input_device
@@ -605,15 +713,76 @@ impl<P: Plugin> Engine<P> {
     }
 
     fn refresh_catalog(&mut self) {
-        let backend = match self.forced_backend.unwrap_or(self.effective.backend) {
-            BackendKind::Auto => BackendKind::Cpal,
-            other => other,
-        };
-        self.catalog = catalog::enumerate(backend);
-        if let Some(error) = &self.catalog.error {
-            log::warn!("device enumeration failed: {}", error.detail);
+        let backend = resolve_backend(self.forced_backend.unwrap_or(self.effective.backend));
+        // CPAL's ASIO enumeration loads every registered driver and gives up at
+        // the first one that is not the driver already in use. While *the ASIO
+        // stream* is open, that would replace the catalog with an empty list and
+        // make the running device look disconnected. The device list cannot
+        // change underneath a running ASIO stream anyway; the stream error
+        // callback covers driver loss.
+        let asio_stream_active = self.active.is_some()
+            && self.actual.as_ref().map(|a| a.backend) == Some(BackendKind::Asio);
+        if !(backend == BackendKind::Asio && asio_stream_active) {
+            self.catalog = catalog::enumerate(backend);
+            if let Some(error) = &self.catalog.error {
+                log::warn!("device enumeration failed: {}", error.detail);
+            }
+        }
+
+        // The settings UI shows devices for its *draft* backend. Enumerate that
+        // backend too when it differs from the running one, so switching to
+        // ASIO in the picker lists ASIO drivers before Apply is pressed.
+        let preview = resolve_backend(
+            self.preview_backend
+                .unwrap_or(self.forced_backend.unwrap_or(self.effective.backend)),
+        );
+        if preview == backend {
+            self.ui_catalog = self.catalog.clone();
+        } else {
+            self.ui_catalog = catalog::enumerate(preview);
+            if let Some(error) = &self.ui_catalog.error {
+                log::warn!(
+                    "device enumeration for the {} preview failed: {}",
+                    preview.short_label(),
+                    error.detail
+                );
+            }
         }
         self.last_catalog_refresh = Instant::now();
+    }
+
+    fn open_asio_panel(&mut self) {
+        if self.actual.as_ref().map(|actual| actual.backend) != Some(BackendKind::Asio) {
+            let error = ErrorMessage::new(
+                "No ASIO stream is running",
+                "The driver's control panel is only available while an ASIO device is open.",
+            )
+            .with_hint("Select the ASIO backend and press Apply first.");
+            self.set_error(Some(error));
+            self.publish_current_phase();
+            return;
+        }
+
+        log::info!("opening the ASIO driver control panel");
+        match crate::audio::show_asio_control_panel() {
+            Ok(()) => {
+                log::info!("ASIO driver control panel returned");
+                self.shared.status.write().notice =
+                    Some("ASIO driver control panel closed.".to_owned());
+                // Buffer/sample-rate changes made in the panel usually arrive as
+                // a driver reset request through the stream error callback; the
+                // regular tick handles that and reconnects.
+                self.set_error(None);
+            }
+            Err(message) => {
+                log::warn!("could not open the ASIO driver control panel: {message}");
+                let error =
+                    ErrorMessage::new("Could not open the ASIO driver control panel", message)
+                        .with_hint("Check the interface driver installation and try again.");
+                self.set_error(Some(error));
+            }
+        }
+        self.publish_current_phase();
     }
 
     fn reset_parameters(&mut self) {
@@ -680,7 +849,7 @@ impl<P: Plugin> Engine<P> {
         }
         status.reconnect_attempt = self.reconnect.as_ref().map(|r| r.attempts).unwrap_or(0);
         status.dummy_forced = self.forced_backend == Some(BackendKind::Dummy);
-        status.catalog = self.catalog.clone();
+        status.catalog = self.ui_catalog.clone();
         if status.phase.is_running() && self.actual.is_none() {
             status.phase = Phase::Error;
         }
@@ -691,7 +860,7 @@ impl<P: Plugin> Engine<P> {
         status.phase = phase;
         status.actual = self.actual.clone();
         status.settings = self.effective.clone();
-        status.catalog = self.catalog.clone();
+        status.catalog = self.ui_catalog.clone();
         status.reconnect_attempt = self.reconnect.as_ref().map(|r| r.attempts).unwrap_or(0);
         status.dummy_forced = self.forced_backend == Some(BackendKind::Dummy);
         if let Some(stats) = &self.stats {

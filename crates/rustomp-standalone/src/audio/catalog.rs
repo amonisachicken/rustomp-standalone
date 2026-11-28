@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::{SupportedBufferSize, SupportedStreamConfigRange};
 
-use crate::error::AudioError;
+use crate::error::{AudioError, ErrorMessage};
 use crate::settings::{BackendKind, DeviceId, COMMON_SAMPLE_RATES};
 use crate::status::{DeviceCatalog, DeviceInfo};
 
@@ -68,9 +68,15 @@ fn enumerate_cpal(host_id: Option<cpal::HostId>, requested: BackendKind) -> Devi
         None => cpal::default_host(),
     };
 
-    let host_name = format!("{:?}", host.id());
-    let default_input = host.default_input_device().and_then(|d| d.name().ok());
-    let default_output = host.default_output_device().and_then(|d| d.name().ok());
+    let host_name = host_label(host.id()).to_owned();
+    let default_input = host
+        .default_input_device()
+        .and_then(|device| device.description().ok())
+        .map(|description| description.name().to_string());
+    let default_output = host
+        .default_output_device()
+        .and_then(|device| device.description().ok())
+        .map(|description| description.name().to_string());
 
     let mut catalog = DeviceCatalog {
         backend: requested,
@@ -83,7 +89,10 @@ fn enumerate_cpal(host_id: Option<cpal::HostId>, requested: BackendKind) -> Devi
     match host.input_devices() {
         Ok(devices) => {
             for device in devices {
-                let Ok(name) = device.name() else { continue };
+                let Ok(description) = device.description() else {
+                    continue;
+                };
+                let name = description.name().to_string();
                 let configs: Vec<SupportedStreamConfigRange> =
                     match device.supported_input_configs() {
                         Ok(configs) => configs.collect(),
@@ -110,7 +119,10 @@ fn enumerate_cpal(host_id: Option<cpal::HostId>, requested: BackendKind) -> Devi
     match host.output_devices() {
         Ok(devices) => {
             for device in devices {
-                let Ok(name) = device.name() else { continue };
+                let Ok(description) = device.description() else {
+                    continue;
+                };
+                let name = description.name().to_string();
                 let configs: Vec<SupportedStreamConfigRange> =
                     match device.supported_output_configs() {
                         Ok(configs) => configs.collect(),
@@ -136,7 +148,42 @@ fn enumerate_cpal(host_id: Option<cpal::HostId>, requested: BackendKind) -> Devi
 
     deduplicate_instances(&mut catalog.inputs);
     deduplicate_instances(&mut catalog.outputs);
+
+    // An empty ASIO catalog almost always means "no driver is registered" or
+    // "the driver is held by another application"; CPAL's ASIO host does not
+    // report that as an enumeration error. Make it visible instead of showing an
+    // empty device picker.
+    if requested == BackendKind::Asio
+        && catalog.inputs.is_empty()
+        && catalog.outputs.is_empty()
+        && catalog.error.is_none()
+    {
+        catalog.error = Some(
+            ErrorMessage::new(
+                "No ASIO driver is available",
+                "No registered ASIO driver could be loaded. ASIO drivers are listed under \
+                 HKLM\\SOFTWARE\\ASIO.",
+            )
+            .with_hint(
+                "Install the ASIO driver for your interface, close other applications using \
+                 it, then press Refresh.",
+            ),
+        );
+    }
+
     catalog
+}
+
+fn host_label(id: cpal::HostId) -> &'static str {
+    // `HostId` is a platform-specific enum, so match on its stable Debug name
+    // instead of naming variants that only exist on some targets.
+    match format!("{id:?}").as_str() {
+        "Asio" => "ASIO",
+        "Wasapi" => "WASAPI",
+        "CoreAudio" => "CoreAudio",
+        "Alsa" => "ALSA",
+        _ => "CPAL",
+    }
 }
 
 fn device_info(
@@ -153,8 +200,8 @@ fn device_info(
 
     for config in configs {
         channels = channels.max(config.channels() as u32);
-        let min = config.min_sample_rate().0;
-        let max = config.max_sample_rate().0;
+        let min = config.min_sample_rate();
+        let max = config.max_sample_rate();
         for rate in COMMON_SAMPLE_RATES {
             if (*rate >= min && *rate <= max) || (min..=max).contains(rate) {
                 rates.insert(*rate);

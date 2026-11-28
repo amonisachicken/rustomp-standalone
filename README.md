@@ -7,6 +7,12 @@
 
 > 上图：框架自己的 iced 设置栏（右）+ 插件自己的 iced editor（左上）在**同一个原生父窗口**里。Linux / X11，Xvfb 截图。
 
+![Gain Example standalone on Windows with ASIO](docs/assets/standalone-gain-windows-asio.png)
+
+> 上图：Windows 10 + Focusrite Scarlett Solo 3rd Gen。运行中从 WASAPI 切到 ASIO：
+> 设备列表立即出现 Focusrite USB ASIO，Apply 后状态栏为 ASIO · 48000 Hz · 480 帧。
+> 左侧插件 editor 是 Win32 child HWND，已显式置于 iced shell 之上。
+
 ---
 
 ## 当前状态
@@ -15,17 +21,17 @@
 |---|---|
 | 通用 `run<P: Plugin>` / `AppInfo` | ✅ |
 | 框架设置 UI（iced 0.14，设备/L&R 路由/采样率/buffer/延迟/xrun） | ✅ 强制 stereo；L/R 独立硬件通道 |
-| 插件 editor 嵌入（baseview child view） | ✅ macOS（NSView，结构探针）/ Linux（X11 child） |
-| CPAL 后端（CoreAudio / ALSA / WASAPI 代码路径） | ✅ macOS 实测打开；Linux 编译 + 设备错误路径 |
+| 插件 editor 嵌入（baseview child view） | ✅ macOS（NSView）/ Linux（X11 child）/ Windows（Win32 child，置顶于 shell） |
+| CPAL 后端（CoreAudio / ALSA / WASAPI / ASIO） | ✅ macOS CoreAudio、Windows WASAPI+ASIO 实测；Linux 编译 + 设备错误路径 |
 | Dummy 测试后端（仅 `--backend dummy`） | ✅ |
 | `audio.toml` / `state.toml`（原子写、`.bak`、损坏回退、0600/0700） | ✅ 单测 + 端到端 |
 | 参数去抖保存 / 退出保存 / 恢复 | ✅ |
 | 单实例（文件锁，第二个实例明确拒绝） | ✅ 无头路径实测；拒绝窗口为 iced UI |
 | 设备轮询 / 丢失 / 自动重连状态机 | ✅ 代码 + mock/逻辑测试；真实 USB 拔插待手工矩阵 |
-| ASIO（Windows，可选 feature） | 🚧 构建开关/需求文档已就绪；Windows 实现由其他人负责 |
+| ASIO（Windows，可选 feature） | ✅ Windows 本机 Scarlett Solo 3rd Gen 实测：44.1/48/88.2/96 kHz、64–1024 帧、输入/输出同驱动、控制面板 API |
 | macOS `.app` universal 打包 | ✅ 本机 x86_64+arm64 lipo 产物 + tar.gz |
 | Linux tar.gz / `.desktop` / install.sh | ✅ Docker 脚本 |
-| Windows exe/7z | 🚧 handoff 需求：`packaging/windows/ASIO-REQUIREMENTS.md` |
+| Windows exe/zip + SHA256SUMS | ✅ `scripts/build-windows.sh`；本机 MSVC 实测 |
 | macOS 公证 / Windows Authenticode | ❌ 无 Developer ID；见打包文档 |
 
 详细能力、验证记录与限制见 **[docs/status.md](docs/status.md)**。
@@ -95,7 +101,7 @@ nih_plug = { git = "https://github.com/amonisachicken/nih-plug.git", rev = "9d98
 standalone = ["dep:rustomp-standalone"]
 
 [dependencies]
-rustomp-standalone = { git = "https://github.com/amonisachicken/rustomp-standalone", tag = "v0.2.0", optional = true }
+rustomp-standalone = { git = "https://github.com/amonisachicken/rustomp-standalone", tag = "v0.3.0", optional = true }
 
 [[bin]]
 name = "tube-heater-standalone"
@@ -188,6 +194,44 @@ DISPLAY=:99 import -window root screenshot.png
 > `VK_ICD_FILENAMES=/dev/null` 强制 iced 走 tiny-skia CPU fallback，X11 截图才能读到窗口内容
 > （Vulkan swapchain 的内容不在 X pixmap 里）。
 
+### Windows
+
+前置：Visual Studio 2022 Build Tools（C++ 桌面工作负载）、Rust stable MSVC。
+
+```bash
+# 默认构建：只有 WASAPI，不需要 ASIO SDK
+cargo test --workspace
+cargo build --release -p gain-example --features standalone --bin gain-standalone
+
+# 无头 WASAPI/ASIO QA（不打开窗口）
+./target/release/gain-standalone.exe --backend cpal --headless --seconds 3 \
+    --print-status --data-dir "$TEMP/rs-wasapi"
+./target/release/gain-standalone.exe --backend asio --headless --seconds 3 \
+    --print-status --data-dir "$TEMP/rs-asio"
+
+# 打包：dist/<slug>-<version>-Windows-x86_64.zip + .sha256
+scripts/build-windows.sh --package gain-example --bin gain-standalone \
+    --name "Gain Example" --app-id com.honeypieeffects.gain_example.standalone \
+    --version 0.3.0
+```
+
+ASIO 是 opt-in：构建机需要 Steinberg ASIO SDK，并设置 `CPAL_ASIO_DIR`
+（根目录下含 `common/asio.h` 与 `host/asiodrivers.h`）；还需要 libclang 供
+bindgen 使用（`LIBCLANG_PATH`，见
+[packaging/windows/README.md](packaging/windows/README.md)）。然后：
+
+```bash
+CPAL_ASIO_DIR='C:\asio-sdk\ASIOSDK' \
+scripts/build-windows.sh --package gain-example --bin gain-standalone \
+    --name "Gain Example" --app-id com.honeypieeffects.gain_example.standalone \
+    --version 0.3.0 --asio
+```
+
+默认构建不需要 SDK。ASIO SDK 源码/驱动不随仓库或安装包分发。Windows 构建的
+`windows_subsystem = "windows"`（无控制台闪烁）；从终端启动时会挂到父控制台，
+`--headless` 输出仍可见。Windows 打包、驱动兼容性与实测矩阵见
+[packaging/windows/README.md](packaging/windows/README.md)。
+
 测试矩阵与当前结果：[docs/testing.md](docs/testing.md)。
 
 ---
@@ -221,7 +265,16 @@ tar.gz 里包含 `bin/`、`.desktop`、512 px 图标、`install.sh`、README、S
 
 ### Windows
 
-见 [packaging/windows/README.md](packaging/windows/README.md)（占位）。
+```bash
+scripts/build-windows.sh \
+  --package gain-example --bin gain-standalone \
+  --name "Gain Example" --app-id com.honeypieeffects.gain_example.standalone \
+  --version 0.3.0
+```
+
+产出 zip（exe + README.txt + SHA256SUMS）与 `.zip.sha256`。加 `--asio` 生成
+ASIO 版本（构建机需 ASIO SDK）。详见
+[packaging/windows/README.md](packaging/windows/README.md)。
 
 ---
 
@@ -230,12 +283,12 @@ tar.gz 里包含 `bin/`、`.desktop`、512 px 图标、`install.sh`、README、S
 | | macOS | Windows | Linux |
 |---|---|---|---|
 | 架构 | universal x86_64 + arm64（脚本） | x64 | x86_64 |
-| 默认后端 | CoreAudio (CPAL) | WASAPI (CPAL，占位) | ALSA / PipeWire (CPAL) |
-| 可选后端 | — | ASIO（feature，占位） | — |
-| editor 父窗口 | NSView child | Win32 HWND child | X11 child |
+| 默认后端 | CoreAudio (CPAL) | WASAPI shared (CPAL) | ALSA / PipeWire (CPAL) |
+| 可选后端 | — | ASIO（feature，实测） | — |
+| editor 父窗口 | NSView child | Win32 HWND child（editor 置顶于 iced shell） | X11 child |
 | 输入权限 | 麦克风 TCC + Info.plist | 无 | 无 |
-| 签名 | ad-hoc；Developer ID 可选 | 占位 | 无 |
-| 包 | `.app` + tar.gz | `.exe` + 7z/zip（占位） | tar.gz + `.desktop` |
+| 签名 | ad-hoc；Developer ID 可选 | 未签名；SmartScreen 说明 | 无 |
+| 包 | `.app` + tar.gz | `.exe` + zip + SHA256SUMS | tar.gz + `.desktop` |
 
 ---
 
@@ -246,7 +299,14 @@ tar.gz 里包含 `bin/`、`.desktop`、512 px 图标、`install.sh`、README、S
 - 音频后端在控制线程打开；macOS 首次访问虚拟/真实输入设备时，系统权限弹窗可能让
   “打开设备”阻塞（UI 仍可操作，状态栏停在 STARTING）；
 - 自动重连靠轮询 + stream error；真实 USB 拔插/系统默认设备切换还没有完整手工矩阵；
-- ASIO 只有 feature 开关、CPAL host 接线和需求文档，未在 Windows 上编译/测试；
+- WASAPI 为 shared 模式：系统周期固定（本机 48 kHz 时 480 帧），请求其他 buffer 会被
+  钳到实际周期并在 UI 提示；`wasapi_exclusive` 字段保留但未在 UI 暴露、未生效
+  （CPAL 0.18 不支持 WASAPI exclusive）；
+- ASIO 一次只能加载一个驱动，输入/输出必须选同一个设备；ASIO stream 运行期间不刷新
+  设备目录（CPAL 的枚举会尝试加载其他已注册驱动并失败）；
+- “Open ASIO driver panel”走 `ASIOControlPanel`。Focusrite USB ASIO 4.15 调用立即返回
+  `ASE_OK` 但不弹窗（缓冲/时钟设置在独立的 Focusrite Control 程序里）；对实现了面板的
+  驱动（如 RME、ASIO4ALL）可正常打开；
 - macOS 无 Developer ID、未公证；universal 的 arm64 slice 依赖交叉 target 或 CI；
 - iced 设置栏为固定宽度 340 px；插件 editor 尺寸固定（FR-73）。
 
@@ -263,14 +323,15 @@ tar.gz 里包含 `bin/`、`.desktop`、512 px 图标、`install.sh`、README、S
 - [docs/testing.md](docs/testing.md) — 自动化 + 手工矩阵
 - [docs/troubleshooting.md](docs/troubleshooting.md) — 排障
 - [docs/status.md](docs/status.md) — 当前快照与下一步
-- [packaging/windows/ASIO-REQUIREMENTS.md](packaging/windows/ASIO-REQUIREMENTS.md) — Windows/ASIO handoff
+- [packaging/windows/README.md](packaging/windows/README.md) — Windows 构建/ASIO/打包与实测
+- [packaging/windows/ASIO-REQUIREMENTS.md](packaging/windows/ASIO-REQUIREMENTS.md) — Windows/ASIO 规格
 
 ---
 
 ## 发布
 
-当前框架 tag：`v0.2.0`（Windows/ASIO handoff 见
-`packaging/windows/ASIO-REQUIREMENTS.md`）。
+当前框架 tag：`v0.3.0`（Windows + ASIO 支持，见
+`packaging/windows/README.md`）。
 
 上一版 GitHub Release [v0.1.0](https://github.com/amonisachicken/rustomp-standalone/releases/tag/v0.1.0)：
 macOS universal `.app`（ad-hoc）+ Linux x86_64 tar.gz + SHA256。
@@ -288,3 +349,5 @@ DSP、参数、editor 零修改，只加 workspace patch + feature/bin + 10 行 
 
 GPL-3.0-or-later。`vendor/baseview` 是 MIT/Apache-2.0 的 baseview 0.4.2，仅含
 macOS 12 NSTimer 补丁，见 [vendor/baseview/PATCH.md](vendor/baseview/PATCH.md)。
+`vendor/asio-sys` 是 Apache-2.0 的 asio-sys 0.4.0，补丁见
+[vendor/asio-sys/PATCH.md](vendor/asio-sys/PATCH.md)。

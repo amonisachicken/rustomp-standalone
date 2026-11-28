@@ -111,5 +111,6 @@ CPU fallback（tiny-skia）截图见 `docs/assets/standalone-gain-linux.png`。
 
 - 插件 editor 需要可调整大小/多窗口；
 - 需要把设置作为独立可移动窗口；
-- 某个平台的 z-order 行为与 macOS/X11 不一致（Windows 待验证）；
+- 某个平台的 z-order 行为与 macOS/X11 不一致；Windows 已确认“后 show 的 shell 会盖住
+  editor”，由 `raise_editor_window()` 显式把 editor HWND 置顶解决（v0.3.0）。
 - baseview 上游改变 child window 定位能力。

@@ -41,6 +41,10 @@ pub fn run<P: Plugin>(info: AppInfo) {
 /// Same as [`run`] but returns an exit code instead of terminating the process.
 /// Useful for tests and for wrappers that want to clean up after the GUI.
 pub fn run_with_exit_code<P: Plugin>(info: AppInfo) -> i32 {
+    // GUI-subsystem binaries have no console of their own. Reattach to the
+    // parent console (if any) before anything writes to stdout/stderr.
+    crate::win_console::attach_parent_console();
+
     let cli = match Cli::parse(std::env::args()) {
         Ok(cli) => cli,
         Err(message) => {
@@ -282,8 +286,19 @@ pub fn run_with_exit_code<P: Plugin>(info: AppInfo) -> i32 {
         }
     };
 
+    if let Err(error) = shell.show() {
+        log::warn!("could not show the settings shell: {error}");
+    }
+    if let Err(error) = parent.show() {
+        log::warn!("could not show the main window: {error}");
+    }
+    log_parent_window_structure(&format!("{} — standalone", info.name));
+
     // Spawn the plugin editor as a child of the framework parent. This must
-    // happen on the GUI thread on macOS and before the parent's run loop.
+    // happen on the GUI thread on macOS and before the parent's run loop. It is
+    // deliberately done *after* showing the shell and parent windows: on Win32
+    // showing a child window raises it above its siblings, and spawning the
+    // editor last keeps it above the full-size iced shell.
     let editor_guard = match (&editor_arc, nih_parent_handle(&platform_handle)) {
         (Some(editor), Ok(parent_handle)) => {
             let context: Arc<dyn GuiContext> = Arc::new(HostGuiContext { host: host.clone() });
@@ -291,7 +306,10 @@ pub fn run_with_exit_code<P: Plugin>(info: AppInfo) -> i32 {
             if !editor.set_scale_factor(1.0) {
                 log::debug!("editor does not support a custom scale factor (baseview handles DPI)");
             }
-            Some(editor.spawn(parent_handle, context))
+            let guard = editor.spawn(parent_handle, context);
+            #[cfg(target_os = "windows")]
+            raise_editor_window(&platform_handle, &info.name, editor_size);
+            Some(guard)
         }
         (Some(_), Err(error)) => {
             log::error!("could not convert the parent window handle: {error}");
@@ -303,14 +321,6 @@ pub fn run_with_exit_code<P: Plugin>(info: AppInfo) -> i32 {
         }
         (None, _) => None,
     };
-
-    if let Err(error) = shell.show() {
-        log::warn!("could not show the settings shell: {error}");
-    }
-    if let Err(error) = parent.show() {
-        log::warn!("could not show the main window: {error}");
-    }
-    log_parent_window_structure(&format!("{} — standalone", info.name));
 
     if let Some(seconds) = cli.quit_after {
         // QA-only watchdog: the GUI needs a second NSApplication loop to close
@@ -589,3 +599,150 @@ fn log_parent_window_structure(title: &str) {
 
 #[cfg(not(target_os = "macos"))]
 fn log_parent_window_structure(_title: &str) {}
+
+/// Bring the plugin editor's child HWND above the full-size iced shell.
+///
+/// Win32 child z-order is independent of creation order once a sibling is
+/// shown; without this the opaque shell covers the editor completely. The
+/// editor is located by its title first (many plugins use their own casing, so
+/// an exact match is not guaranteed), then by the framework's editor size among
+/// baseview children. The shell has an empty title and the full window size.
+#[cfg(target_os = "windows")]
+fn raise_editor_window(
+    platform_handle: &baseview::PlatformHandle,
+    title: &str,
+    editor_size: (u32, u32),
+) {
+    use raw_window_handle::HasWindowHandle;
+
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowExW(
+            parent: *mut std::ffi::c_void,
+            child_after: *mut std::ffi::c_void,
+            class_name: *const u16,
+            window_name: *const u16,
+        ) -> *mut std::ffi::c_void;
+        fn EnumChildWindows(
+            parent: *mut std::ffi::c_void,
+            callback: Option<unsafe extern "system" fn(*mut std::ffi::c_void, isize) -> i32>,
+            lparam: isize,
+        ) -> i32;
+        fn GetClassNameW(window: *mut std::ffi::c_void, buffer: *mut u16, len: i32) -> i32;
+        fn GetWindowTextW(window: *mut std::ffi::c_void, buffer: *mut u16, len: i32) -> i32;
+        fn GetWindowRect(window: *mut std::ffi::c_void, rect: *mut Rect) -> i32;
+        fn GetDpiForWindow(window: *mut std::ffi::c_void) -> u32;
+        fn SetWindowPos(
+            window: *mut std::ffi::c_void,
+            insert_after: *mut std::ffi::c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+
+    struct Search {
+        width: i32,
+        height: i32,
+        found: *mut std::ffi::c_void,
+    }
+
+    unsafe extern "system" fn find_candidate(hwnd: *mut std::ffi::c_void, lparam: isize) -> i32 {
+        // SAFETY: `lparam` always points at the live `Search` on this stack.
+        let search = unsafe { &mut *(lparam as *mut Search) };
+        let mut class = [0u16; 128];
+        let class_len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+        if class_len <= 0 {
+            return 1;
+        }
+        let class = String::from_utf16_lossy(&class[..class_len as usize]);
+        if !class.starts_with("Baseview") {
+            return 1;
+        }
+        let mut window_title = [0u16; 256];
+        let title_len =
+            unsafe { GetWindowTextW(hwnd, window_title.as_mut_ptr(), window_title.len() as i32) };
+        let mut rect = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let got_rect = unsafe { GetWindowRect(hwnd, &mut rect) } != 0;
+        let size_matches = got_rect
+            && (rect.right - rect.left - search.width).abs() <= 8
+            && (rect.bottom - rect.top - search.height).abs() <= 8;
+        // Prefer a titled baseview child (the editor); the shell has an empty
+        // title. Fall back to the expected editor rectangle for plugins that do
+        // not title their editor window.
+        if title_len > 0 || size_matches {
+            search.found = hwnd;
+            return 0;
+        }
+        1
+    }
+
+    let Ok(handle) = platform_handle.window_handle() else {
+        return;
+    };
+    let raw_window_handle::RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let parent = win32.hwnd.get() as *mut std::ffi::c_void;
+    let mut wide: Vec<u16> = title.encode_utf16().collect();
+    wide.push(0);
+    // SAFETY: `parent` is the HWND baseview just created for the framework
+    // window; `wide` is a live null-terminated UTF-16 string. SetWindowPos with
+    // HWND_TOP only changes z-order and never moves/resizes the window.
+    unsafe {
+        let mut editor = FindWindowExW(
+            parent,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            wide.as_ptr(),
+        );
+        if editor.is_null() {
+            let dpi = GetDpiForWindow(parent);
+            let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+            let mut search = Search {
+                width: (editor_size.0 as f32 * scale).round() as i32,
+                height: (editor_size.1 as f32 * scale).round() as i32,
+                found: std::ptr::null_mut(),
+            };
+            EnumChildWindows(
+                parent,
+                Some(find_candidate),
+                &mut search as *mut Search as isize,
+            );
+            editor = search.found;
+        }
+        if editor.is_null() {
+            log::warn!("could not find the plugin editor HWND to raise it above the shell");
+            return;
+        }
+        SetWindowPos(
+            editor,
+            std::ptr::null_mut(), // HWND_TOP
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}

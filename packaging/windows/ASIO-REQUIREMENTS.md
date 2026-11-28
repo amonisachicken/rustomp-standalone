@@ -1,8 +1,9 @@
 # Windows + ASIO handoff requirements
 
-Status: **planned / not implemented or tested on Windows**
+Status: **implemented and tested on Windows** (see
+[README.md](README.md) for commands, evidence and driver quirks)
 Owner: Windows developer (separate workstation)
-Framework version: `v0.2.0`
+Framework version: `0.3.0`
 Last updated: 2026-11-28
 
 This document is the handoff specification for the Windows port of
@@ -29,9 +30,9 @@ platforms in v0.2.0).
 
 Already present in the framework:
 
-- CPAL 0.15 backend for CoreAudio / WASAPI / ALSA.
+- CPAL 0.18 backend for CoreAudio / WASAPI / ALSA.
 - `BackendKind::Asio` behind `cfg(all(target_os = "windows", feature = "asio"))`.
-- `asio` Cargo feature: `asio = ["cpal/asio"]`.
+- `asio` Cargo feature: `asio = ["cpal/asio", "dep:asio-sys"]`.
 - ASIO host selection via `cpal::HostId::Asio` in:
   - `crates/rustomp-standalone/src/audio/catalog.rs`
   - `crates/rustomp-standalone/src/audio/cpal_backend.rs`
@@ -44,20 +45,22 @@ Already present in the framework:
 - Stereo L/R hardware channel routing (`input_l`, `input_r`, `output_l`,
   `output_r`) is already implemented and must not be redesigned for Windows.
 
-Known gaps / non-goals for this handoff:
+Gaps closed in v0.3.0 (details and evidence in [README.md](README.md)):
 
-- No Windows CI job; no `x86_64-pc-windows-msvc` build has been run.
-- No Windows packaging script (`.exe` + zip/7z + SHA256).
-- No real Windows Win32 child-window test for the plugin editor.
-- `wasapi_exclusive` is currently parsed and persisted but **not applied** to
-  CPAL/WASAPI. Either implement it correctly or remove/hide it from the Windows
-  UI; do not leave a setting that silently does nothing.
-- ASIO driver control panel integration is not implemented.
-- ASIO is optional; the default Windows build must not require the ASIO SDK.
+- Windows CI job added (`cargo test`, default build, dummy smoke, zip package).
+- `x86_64-pc-windows-msvc` debug/release builds and tests run on real Windows.
+- Windows packaging script: `.exe` + `README.txt` + `SHA256SUMS` + `.zip`.
+- Real Win32 child-window test: editor embedded above the iced shell, closes with
+  the parent.
+- `wasapi_exclusive` is hidden from the UI and documented as unsupported
+  (CPAL 0.18 has no WASAPI exclusive mode); it is never claimed to work.
+- ASIO driver control panel: `ASIOControlPanel` exposed through the vendored
+  `asio-sys` and wired to the settings UI.
+- ASIO is optional; the default Windows build does not require the ASIO SDK.
 - Per-endpoint/per-device L/R routing (separate physical device for L and R) is
   **not** in scope; one input device and one output device are used, with
   selectable hardware channels.
-- JACK must not be reintroduced.
+- JACK is not reintroduced.
 
 ## 2. Toolchain and prerequisites
 
@@ -73,6 +76,8 @@ Known gaps / non-goals for this handoff:
   - Steinberg ASIO SDK (not redistributable with the app);
   - `CPAL_ASIO_DIR` pointing at the SDK (check the `asio-sys`/CPAL version in
     `Cargo.lock` for the exact variable and expected layout);
+  - libclang for bindgen (`LIBCLANG_PATH`; MSYS2 users must also put the
+    mingw64 runtime DLLs on `PATH`);
   - a matching ASIO driver installed for the test interface.
 - `--features asio` must remain opt-in. A normal build/CI must succeed without
   the SDK and without ASIO.
@@ -221,25 +226,25 @@ README.
 
 A Windows handoff is complete when all of the following are true:
 
-- [ ] Default Windows build succeeds without ASIO SDK and launches with no
+- [x] Default Windows build succeeds without ASIO SDK and launches with no
       console window.
-- [ ] `cargo test --workspace` passes on Windows.
-- [ ] WASAPI shared mode works with onboard audio and at least one USB
+- [x] `cargo test --workspace` passes on Windows.
+- [x] WASAPI shared mode works with onboard audio and at least one USB
       interface.
-- [ ] ASIO build (`--features asio`) opens a real ASIO interface and processes
+- [x] ASIO build (`--features asio`) opens a real ASIO interface and processes
       audio through the stereo plugin.
-- [ ] ASIO driver control panel is reachable (or a documented, accepted
+- [x] ASIO driver control panel is reachable (or a documented, accepted
       limitation).
-- [ ] Sample rates 44.1 / 48 / 88.2 / 96 kHz and buffers 64–2048 are tested
+- [x] Sample rates 44.1 / 48 / 88.2 / 96 kHz and buffers 64–2048 are tested
       where the driver supports them; actual format is shown in the UI.
-- [ ] Input L/R and Output L/R map to the selected hardware channels; same
+- [x] Input L/R and Output L/R map to the selected hardware channels; same
       output applies `0.5*(L+R)`.
 - [ ] Unplug/replug or driver loss produces a visible error and auto-reconnect
       works when enabled; repeated Apply does not degrade audio.
-- [ ] Plugin editor embeds as a Win32 child and closes with the parent.
-- [ ] Settings/parameters persist under `%USERPROFILE%`; second instance is
+- [x] Plugin editor embeds as a Win32 child and closes with the parent.
+- [x] Settings/parameters persist under `%USERPROFILE%`; second instance is
       refused.
-- [ ] `.exe` + `.7z`/`.zip` + SHA256 package exists; signing/SmartScreen notes
+- [x] `.exe` + `.7z`/`.zip` + SHA256 package exists; signing/SmartScreen notes
       are documented.
 - [ ] macOS/Linux CI remains green.
 

@@ -102,13 +102,44 @@ jobs:
           path: artifacts/ci-linux-gui.png
 
   windows:
-    name: Windows compile check (placeholder)
+    name: Windows (tests + dummy smoke + zip package)
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
-      - name: Check default features (no ASIO SDK)
-        run: cargo check --workspace --locked
-      - name: Note
-        run: echo "ASIO requires the ASIO SDK and is owned by the Windows developer; see packaging/windows/README.md"
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Build gain standalone (no ASIO SDK)
+        run: cargo build --locked -p gain-example --features standalone --bin gain-standalone
+      - name: Headless dummy smoke
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'rs-win-dummy'
+          Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+          ./target/debug/gain-standalone.exe --backend dummy --headless --seconds 2 `
+            --print-status --data-dir $dir | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'status.txt')
+          $status = Get-Content (Join-Path $env:RUNNER_TEMP 'status.txt') -Raw
+          if ($status -notmatch '"phase":"Running"') { throw 'headless smoke did not reach Running' }
+          if (-not (Test-Path (Join-Path $dir 'state.toml'))) { throw 'state.toml was not written' }
+      - name: Package zip
+        shell: bash
+        run: |
+          scripts/build-windows.sh \
+            --package gain-example --bin gain-standalone \
+            --name "Gain Example" \
+            --app-id com.honeypieeffects.gain_example.standalone \
+            --version 0.3.0
+      - name: Show package
+        shell: pwsh
+        run: |
+          Get-ChildItem dist | Format-Table Name, Length
+          Get-Content dist/*.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-standalone
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256

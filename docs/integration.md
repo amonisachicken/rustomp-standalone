@@ -25,7 +25,7 @@ gui = []
 standalone = ["dep:rustomp-standalone"]
 
 [dependencies]
-rustomp-standalone = { git = "https://github.com/amonisachicken/rustomp-standalone", tag = "v0.2.0", optional = true }
+rustomp-standalone = { git = "https://github.com/amonisachicken/rustomp-standalone", tag = "v0.3.0", optional = true }
 
 [[bin]]
 name = "tube-heater-standalone"
@@ -33,8 +33,11 @@ path = "src/bin/standalone.rs"
 required-features = ["standalone"]
 ```
 
-- 不要给 `rustomp-standalone` 打开 `asio` 默认 feature；Windows 包构建时再加
-  （`--features standalone,asio`）。Linux 使用 ALSA/PipeWire，不再提供 JACK。
+- Windows 下给 bin 加 `#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]`，
+  避免启动时闪控制台；框架会在从终端启动时重挂父控制台，`--headless` 输出仍可见。
+- ASIO 是 opt-in：插件 crate 增加 `asio = ["rustomp-standalone/asio"]` 并转发，
+  需要 ASIO 的 Windows 包用 `--features standalone,asio` 构建。默认构建不需要
+  ASIO SDK。Linux 使用 ALSA/PipeWire，不再提供 JACK。
 - 插件 crate 保持 `crate-type = ["cdylib", "lib"]`。
 - nih-plug 的 `standalone` feature **不要**打开；本框架不使用
   `nih_export_standalone`。

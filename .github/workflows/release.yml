@@ -48,8 +48,31 @@ jobs:
           name: release-linux
           path: dist/*
 
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+      - name: Build + package Windows zip (WASAPI, no ASIO SDK)
+        shell: bash
+        run: |
+          scripts/build-windows.sh \
+            --package gain-example --bin gain-standalone \
+            --name "Gain Example" \
+            --app-id com.honeypieeffects.gain_example.standalone \
+            --version "${GITHUB_REF_NAME#v}" \
+            --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+
   publish:
-    needs: [macos, linux]
+    needs: [macos, linux, windows]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4
@@ -63,6 +86,8 @@ jobs:
           body: |
             rustomp-standalone v${{ github.ref_name }}
 
-            macOS universal .app + Linux x86_64 tar.gz. Windows packaging is a
-            placeholder in this release. macOS builds are ad-hoc signed (not
-            notarized); right-click → Open on first launch.
+            macOS universal .app + Linux x86_64 tar.gz + Windows x86_64 zip
+            (WASAPI; the ASIO build is opt-in and needs the Steinberg ASIO SDK,
+            so it is not part of the public release). macOS builds are ad-hoc
+            signed (not notarized); right-click → Open on first launch. Windows
+            builds are unsigned; see README.txt in the zip for SmartScreen notes.

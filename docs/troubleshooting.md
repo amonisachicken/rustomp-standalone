@@ -68,6 +68,22 @@
 - 设置区可滚动（鼠标滚轮）；`Apply`/`Revert`固定在底部。
 - 小 editor 会自动把窗口内容高度抬到至少 560 px。
 
-### Windows 构建
-- 预期入口：`packaging/windows/README.md`；需要 MSVC、无控制台子系统、可选 ASIO、
-  7z/zip + SHA256。当前未实现。
+### Windows 构建 / ASIO
+- 完整说明：`packaging/windows/README.md`；需要 MSVC + Windows SDK，默认构建不需要
+  ASIO SDK。
+- ASIO 构建报找不到 `asio.h`：设置 `CPAL_ASIO_DIR` 指向 SDK 根目录（含
+  `common/asio.h`、`host/asiodrivers.h`）。
+- ASIO 构建 bindgen 报 `LoadLibraryExW failed`：`LIBCLANG_PATH` 指向 libclang，
+  并把同目录的 mingw64 运行时 DLL 加入 `PATH`。
+- ASIO 打不开：确认 Windows 声音设置/驱动里没有其他程序独占驱动；ASIO 一次只能
+  加载一个驱动，输入和输出必须选同一个设备。
+- 切到 ASIO 后设备列表仍是 WASAPI/看不到 Scarlett：0.3.0 起切换后端会立即按 ASIO
+  重新枚举，输入/输出设备重置为 ASIO 默认；确认后端下拉已选 “ASIO”，等 1 秒再
+  Apply。若仍为空，看日志里的 “device enumeration for the ASIO preview failed”。
+- “Open ASIO driver panel”无反应：部分驱动（Focusrite USB ASIO）的
+  `ASIOControlPanel` 立即返回 `ASE_OK` 但不显示窗口，设置在其 Focusrite Control
+  应用里；实现面板的驱动可正常弹出。
+- WASAPI 请求的 buffer 变成 480（48 kHz）：shared 模式的周期由系统决定，框架会
+  钳到实际周期并提示，audio.toml 保存实际值。
+- 启动时没有控制台输出：GUI 子系统只在有父控制台或 stdout 被重定向时输出；
+  从 Explorer 启动本来就没有控制台。

@@ -4,7 +4,7 @@
 
 ### 单元 / 逻辑测试
 
-`cargo test -p rustomp-standalone`（41 个，全部通过）：
+`cargo test -p rustomp-standalone`（Windows 39 个；macOS/Linux 含 2 个 Unix 权限测试共 41 个，全部通过）：
 
 | 区域 | 覆盖 |
 |---|---|
@@ -62,7 +62,7 @@ cargo build -p gain-example --features standalone --bin gain-standalone
   创建成功、100 ms tick 持续。屏幕录制 TCC 未授权，未抓像素截图。
 - 自动退出：`--quit-after N` 仅 QA，保存 state 后退出码 0。
 
-## 2. 手工硬件矩阵（待完成）
+## 2. 手工硬件矩阵
 
 当前工程环境是 macOS 虚拟机（Intel UHD 630、CoreAudio 虚拟/内建设备）和 Docker
 （无真实 ALSA 硬件）。以下需要真机：
@@ -73,8 +73,11 @@ cargo build -p gain-example --features standalone --bin gain-standalone
 | macOS | USB 接口拔插、默认设备切换 | 待测 |
 | macOS | Intel + Apple Silicon 真机 | arm64 产物待 CI/真机 |
 | Linux | ALSA 板载 / USB、PipeWire | 待测 |
-| Windows | WASAPI / ASIO | 未开始（另有人负责） |
-| 通用 | 64/128/256/512/1024/2048 buffer | 逻辑校验 + 48k/256 实测 |
+| Windows | WASAPI 共享（Focusrite USB in/out，48k/480） | ✅ 实测 |
+| Windows | ASIO（Scarlett Solo 3rd Gen，44.1/48/88.2/96k，64–1024） | ✅ 实测，见 `packaging/windows/README.md` §5 |
+| Windows | Win32 editor 子窗口 / 无控制台 / zip 打包 | ✅ 实测 |
+| Windows | 物理拔插 / 驱动占用 | 待测（错误路径/重连代码已复用） |
+| 通用 | 64/128/256/512/1024/2048 buffer | 逻辑校验；Windows ASIO 全档实测 |
 | 通用 | 30–60 min 长稳、20 次拔插、100 次设置开关 | 待测 |
 | 通用 | 设备被其他 app 占用、驱动移除、格式不支持 | 错误路径有代码/提示，实测待补 |
 
@@ -85,8 +88,10 @@ cargo build -p gain-example --features standalone --bin gain-standalone
 - **macOS**：`cargo test --workspace`；build `gain-standalone`；headless dummy；
 - **Linux**：apt 安装 ALSA/X11；`cargo test`；headless dummy；
   Xvfb CPU fallback 截图；
-- **Windows（占位）**：`cargo check --workspace`，不启用 ASIO（需 SDK）；
-- **release**（tag）：macOS universal + Linux Docker tar.gz，附 SHA256；Windows 占位。
+- **Windows（已实现）**：`cargo test --workspace`；默认（无 ASIO SDK）构建；
+  dummy headless smoke；`scripts/build-windows.sh` 产出 zip + SHA256 并上传 artifact。
+  ASIO 需本机 SDK，不进公共 CI；
+- **release**（tag）：macOS universal + Linux Docker tar.gz + Windows zip，附 SHA256。
 
 ## 4. 验收对照（v0.1 当前）
 
@@ -99,7 +104,7 @@ cargo build -p gain-example --features standalone --bin gain-standalone
 | AC-05 拔插 2s 提示/恢复 | 🟡 | 轮询 1s + 退避；真实拔插待测 |
 | AC-06 不支持格式明确错误 | ✅ | 错误映射/UI banner |
 | AC-07 无设备不静默 dummy | ✅ | 默认 Error + 设置栏 |
-| AC-08 ASIO | 🚧 | Windows 占位 |
+| AC-08 ASIO | ✅ | Windows 本机 Focusrite USB ASIO 实测 |
 | AC-09 macOS 麦克风说明/签名 | 🟡 | Info.plist 有 NSMicrophoneUsageDescription；ad-hoc |
 | AC-10 audio.toml/state.toml，无预设 | ✅ | |
 | AC-20 删除/损坏 state 不崩溃 | ✅ | |

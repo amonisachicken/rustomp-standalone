@@ -12,9 +12,9 @@ resolver = "2"
 members = ["crates/rustomp-standalone", "examples/gain"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.85"
 license = "GPL-3.0-or-later"
 authors = ["amonisachicken"]
 repository = "https://github.com/amonisachicken/rustomp-standalone"
@@ -28,7 +28,7 @@ serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"
 log = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-cpal = "0.15"
+cpal = "0.18"
 rtrb = "0.2"
 crossbeam-channel = "0.5"
 crossbeam-queue = "0.3"
@@ -59,6 +59,12 @@ strip = "none"
 # so the app also runs on macOS 11/12. This is the same patch Tube Heater ships.
 [patch.crates-io]
 baseview = { path = "vendor/baseview" }
+# asio-sys is vendored for three Windows/ASIO fixes (see vendor/asio-sys/PATCH.md):
+# 1. do not generate the `AsioDrivers` C++ class, whose MSVC tail-padding layout
+#    bindgen cannot represent (the generated layout assertions fail to compile);
+# 2. expose `ASIOControlPanel` so the standalone can open the driver panel;
+# 3. force bindgen's MSVC target so MSYS2 libclang does not emit Itanium names.
+asio-sys = { path = "vendor/asio-sys" }
 
 [patch."https://github.com/robbert-vdh/nih-plug.git"]
 nih_plug = { git = "https://github.com/amonisachicken/nih-plug.git", rev = "9d988faaed8c62b7f54bd98d52ca8cdf862cb788" }

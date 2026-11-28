@@ -93,6 +93,8 @@ pub(crate) struct ShellApp<P: nih_plug::prelude::Plugin> {
     draft: AudioSettings,
     draft_dirty: bool,
     apply_error: Option<String>,
+    /// An Apply command was sent and its result has not been observed yet.
+    apply_pending: bool,
     last_param_snapshot: BTreeMap<String, toml::Value>,
     reset_armed: bool,
     copied_at: Option<Instant>,
@@ -116,6 +118,7 @@ pub(crate) enum Message {
     Apply,
     RevertDraft,
     RefreshDevices,
+    OpenAsioPanel,
     ResetAudio,
     ResetParams,
     CancelResetParams,
@@ -207,6 +210,7 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
             draft,
             draft_dirty: false,
             apply_error: None,
+            apply_pending: false,
             last_param_snapshot,
             reset_armed: false,
             copied_at: None,
@@ -241,6 +245,24 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
                     self.clamp_input_channels();
                     self.clamp_output_channels();
                 }
+                if self.apply_pending {
+                    if self.status.applying {
+                        // Still in flight.
+                    } else if self.status.error.is_some() {
+                        // The engine rejected the settings; its banner replaces
+                        // the local validation text.
+                        self.apply_pending = false;
+                    } else if self.status.actual.is_some() {
+                        let running =
+                            crate::audio::engine::resolve_backend(self.status.settings.backend);
+                        let drafted = crate::audio::engine::resolve_backend(self.draft.backend);
+                        if running == drafted {
+                            // Apply succeeded: drop any stale validation text.
+                            self.apply_error = None;
+                            self.apply_pending = false;
+                        }
+                    }
+                }
                 if let Some(host) = &self.host {
                     host.run_gui_tasks();
                     let snapshot = host.snapshot_parameters();
@@ -261,8 +283,17 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
             Message::BackendSelected(backend) => {
                 if self.draft.backend != backend {
                     self.draft.backend = backend;
+                    // Device ids are backend-specific (`WASAPI` vs `ASIO` names).
+                    // Clear them so the defaults for the new backend are used,
+                    // and ask the engine to enumerate that backend before Apply.
+                    self.draft.input_device = None;
+                    self.draft.output_device = None;
                     self.draft_dirty = true;
                     self.apply_error = None;
+                    let _ = self
+                        .shared
+                        .commands
+                        .send(UiCommand::PreviewBackend(backend));
                 }
                 Task::none()
             }
@@ -341,10 +372,18 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
                 self.draft = self.status.settings.clone();
                 self.draft_dirty = false;
                 self.apply_error = None;
+                let _ = self
+                    .shared
+                    .commands
+                    .send(UiCommand::PreviewBackend(self.draft.backend));
                 Task::none()
             }
             Message::RefreshDevices => {
                 let _ = self.shared.commands.send(UiCommand::RefreshDevices);
+                Task::none()
+            }
+            Message::OpenAsioPanel => {
+                let _ = self.shared.commands.send(UiCommand::OpenAsioPanel);
                 Task::none()
             }
             Message::Apply => {
@@ -356,6 +395,7 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
                             .send(UiCommand::Apply(self.draft.clone()));
                         self.draft_dirty = false;
                         self.apply_error = None;
+                        self.apply_pending = true;
                     }
                     Err(message) => self.apply_error = Some(message),
                 }
@@ -363,6 +403,10 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
             }
             Message::ResetAudio => {
                 let _ = self.shared.commands.send(UiCommand::ResetAudio);
+                let _ = self
+                    .shared
+                    .commands
+                    .send(UiCommand::PreviewBackend(BackendKind::Auto));
                 self.draft_dirty = false;
                 self.apply_error = None;
                 Task::none()
@@ -407,6 +451,19 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
         );
         if !cpal_backend {
             return Ok(());
+        }
+
+        // Switching the backend triggers an asynchronous enumeration on the
+        // audio control thread. Never validate a WASAPI device list against an
+        // ASIO draft (or vice versa); ask the user to retry after the list has
+        // arrived.
+        let requested = crate::audio::engine::resolve_backend(self.draft.backend);
+        let listed = crate::audio::engine::resolve_backend(self.status.catalog.backend);
+        if requested != listed {
+            return Err(format!(
+                "The {} device list is still loading. Wait a moment and press Apply again.",
+                self.draft.backend.short_label()
+            ));
         }
 
         let catalog = &self.status.catalog;
@@ -837,6 +894,23 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
                 .text_size(13)
                 .into(),
             ));
+            if matches!(self.draft.backend, BackendKind::Asio) {
+                settings_column = settings_column.push(
+                    button(text("Open ASIO driver panel").size(12))
+                        .on_press(Message::OpenAsioPanel)
+                        .padding([7, 10])
+                        .width(Length::Fill)
+                        .style(secondary_button),
+                );
+                settings_column = settings_column.push(
+                    text(
+                        "Driver panel is available while the ASIO stream is running. Changing \
+                         the buffer size there restarts the stream.",
+                    )
+                    .size(10)
+                    .color(FAINT),
+                );
+            }
             settings_column = settings_column.push(
                 text("Use headphones: speaker monitoring can feed back into the input.")
                     .size(10)

@@ -39,6 +39,7 @@ mod run;
 mod settings;
 mod status;
 mod ui;
+mod win_console;
 
 pub use app_info::AppInfo;
 pub use error::ErrorMessage;

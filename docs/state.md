@@ -50,7 +50,8 @@ wasapi_exclusive = false
 - `schema_version != 1`、解析失败、或手改为 `backend = "dummy"`：文件被移走/回退，
   启动仍继续并显示非阻塞警告。
 - 成功 Apply 后才写入；写入失败不阻断音频，只在状态区提示。
-- `wasapi_exclusive` 目前是保留字段（CPAL 0.15 未暴露 WASAPI exclusive）。
+- `wasapi_exclusive` 是保留字段：CPAL 0.18 不支持 WASAPI exclusive，UI 不暴露它，
+  值只被原样保存/读回，不产生任何效果。
 
 ## 2. `state.toml`
 

@@ -203,11 +203,13 @@ impl<P: Plugin> Renderer<P> {
     }
 
     /// Process one block. Input is pulled from the lock-free ring; output is
-    /// written to [`Self::output`] (interleaved f32).
-    pub fn render(&mut self, frames: usize) {
+    /// written to [`Self::output`] (interleaved f32). Returns the number of
+    /// frames actually rendered, which can be smaller than `frames` when the
+    /// backend delivers a block larger than the preallocated maximum.
+    pub fn render(&mut self, frames: usize) -> usize {
         let frames = frames.min(self.buffers.max_block);
         if frames == 0 {
-            return;
+            return 0;
         }
 
         // 1. Pull device input from the lock-free ring. Missing samples become
@@ -234,6 +236,7 @@ impl<P: Plugin> Renderer<P> {
         }
 
         self.render_prepared(frames);
+        frames
     }
 
     fn render_prepared(&mut self, frames: usize) {

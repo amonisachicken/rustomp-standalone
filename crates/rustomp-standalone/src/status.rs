@@ -219,6 +219,12 @@ pub(crate) enum UiCommand {
     ResetAudio,
     ResetParams,
     RefreshDevices,
+    /// Enumerate devices for the backend currently selected in the settings
+    /// draft. This lets the picker show ASIO devices before Apply is pressed;
+    /// it does not open or change the audio stream.
+    PreviewBackend(BackendKind),
+    /// Open the ASIO driver's own control panel (Windows + `asio` only).
+    OpenAsioPanel,
     Stop,
 }
 
