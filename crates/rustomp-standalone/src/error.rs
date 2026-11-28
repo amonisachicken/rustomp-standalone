@@ -95,9 +95,6 @@ pub(crate) enum AudioError {
     #[error("the audio host API is unavailable: {0}")]
     HostUnavailable(String),
 
-    #[error("JACK is not available: {0}")]
-    Jack(String),
-
     #[error("the plugin rejected the audio configuration during initialize()")]
     PluginInitFailed,
 
@@ -122,7 +119,6 @@ impl AudioError {
                 | AudioError::BuildStream { .. }
                 | AudioError::PlayStream { .. }
                 | AudioError::EngineStopped(_)
-                | AudioError::Jack(_)
                 | AudioError::NoBackend
                 | AudioError::HostUnavailable(_)
         )
@@ -176,12 +172,6 @@ impl AudioError {
                 ErrorMessage::new("The audio host API is unavailable", source.clone())
                     .with_hint("Check that the platform audio service is installed and running.")
             }
-
-            AudioError::Jack(source) => ErrorMessage::new("JACK is not available", source.clone())
-                .with_hint(
-                    "Start the JACK server (or PipeWire's JACK compatibility layer) and apply \
-                     the audio settings again.",
-                ),
 
             AudioError::PluginInitFailed => ErrorMessage::new(
                 "The plugin rejected the audio format",

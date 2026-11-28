@@ -65,7 +65,7 @@ impl Cli {
                 }
                 "--backend" => {
                     let value = args.next().ok_or_else(|| {
-                        "--backend needs a value (auto|cpal|jack|asio|dummy)".to_owned()
+                        "--backend needs a value (auto|cpal|asio|dummy)".to_owned()
                     })?;
                     cli.backend = Some(parse_backend(&value)?);
                 }
@@ -116,11 +116,10 @@ fn parse_backend(value: &str) -> Result<BackendKind, String> {
     match value {
         "auto" => Ok(BackendKind::Auto),
         "cpal" | "platform" => Ok(BackendKind::Cpal),
-        "jack" => Ok(BackendKind::Jack),
         "asio" => Ok(BackendKind::Asio),
         "dummy" => Ok(BackendKind::Dummy),
         other => Err(format!(
-            "unknown backend {other:?} (expected auto, cpal, jack, asio or dummy)"
+            "unknown backend {other:?} (expected auto, cpal, asio or dummy)"
         )),
     }
 }
@@ -132,7 +131,7 @@ USAGE:
     <app> [OPTIONS]
 
 OPTIONS:
-    --backend <auto|cpal|jack|asio|dummy>   Override the audio backend for this run
+    --backend <auto|cpal|asio|dummy>   Override the audio backend for this run
     --headless                              Run without a window (QA/CI)
     --seconds <SECONDS>                     Exit automatically after N seconds (implies --headless)
     --reset-audio                           Ignore and delete audio.toml before starting
@@ -178,8 +177,8 @@ mod tests {
 
     #[test]
     fn inline_values_work() {
-        let cli = parse(&["--backend=jack", "--seconds=1"]).unwrap();
-        assert_eq!(cli.backend, Some(BackendKind::Jack));
+        let cli = parse(&["--backend=dummy", "--seconds=1"]).unwrap();
+        assert_eq!(cli.backend, Some(BackendKind::Dummy));
         assert_eq!(cli.headless_seconds, Some(1.0));
     }
 }

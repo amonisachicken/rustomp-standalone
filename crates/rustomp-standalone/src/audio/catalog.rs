@@ -15,7 +15,7 @@ use crate::status::{DeviceCatalog, DeviceInfo};
 /// Enumerate the devices for `backend`.
 ///
 /// `Auto`/`Cpal` use CPAL's default platform host, `Asio` uses CPAL's ASIO host
-/// (Windows + `asio` feature only), and JACK/dummy have no CPAL devices.
+/// (Windows + `asio` feature only), and dummy has no CPAL devices.
 pub(crate) fn enumerate(backend: BackendKind) -> DeviceCatalog {
     match backend {
         BackendKind::Auto | BackendKind::Cpal => enumerate_cpal(None, backend),
@@ -39,7 +39,6 @@ pub(crate) fn enumerate(backend: BackendKind) -> DeviceCatalog {
                 }
             }
         }
-        BackendKind::Jack => jack_catalog(),
         BackendKind::Dummy => DeviceCatalog {
             backend,
             backend_label: "Dummy (no audio)".to_owned(),
@@ -96,6 +95,7 @@ fn enumerate_cpal(host_id: Option<cpal::HostId>, requested: BackendKind) -> Devi
                 let info = device_info(
                     &name,
                     &host_name,
+                    true,
                     default_input.as_deref() == Some(name.as_str()),
                     &configs,
                 );
@@ -122,6 +122,7 @@ fn enumerate_cpal(host_id: Option<cpal::HostId>, requested: BackendKind) -> Devi
                 let info = device_info(
                     &name,
                     &host_name,
+                    false,
                     default_output.as_deref() == Some(name.as_str()),
                     &configs,
                 );
@@ -138,19 +139,10 @@ fn enumerate_cpal(host_id: Option<cpal::HostId>, requested: BackendKind) -> Devi
     catalog
 }
 
-fn jack_catalog() -> DeviceCatalog {
-    DeviceCatalog {
-        backend: BackendKind::Jack,
-        backend_label: "JACK".to_owned(),
-        inputs: Vec::new(),
-        outputs: Vec::new(),
-        error: None,
-    }
-}
-
 fn device_info(
     name: &str,
     host: &str,
+    is_input: bool,
     is_default: bool,
     configs: &[SupportedStreamConfigRange],
 ) -> DeviceInfo {
@@ -186,6 +178,7 @@ fn device_info(
         id: DeviceId::new(name, host),
         is_default,
         channels,
+        channel_names: super::channel_names::for_device(name, is_input, channels),
         sample_rates: rates.into_iter().collect(),
         buffer_range: buffer_min.zip(buffer_max),
     }
@@ -264,6 +257,7 @@ mod tests {
                 id: DeviceId::new("Mic", "ALSA"),
                 is_default: false,
                 channels: 1,
+                channel_names: Vec::new(),
                 sample_rates: vec![48_000],
                 buffer_range: None,
             },
@@ -271,6 +265,7 @@ mod tests {
                 id: DeviceId::new("Mic", "ALSA"),
                 is_default: false,
                 channels: 1,
+                channel_names: Vec::new(),
                 sample_rates: vec![48_000],
                 buffer_range: None,
             },

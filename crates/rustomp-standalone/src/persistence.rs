@@ -56,7 +56,33 @@ pub(crate) fn load_audio_settings(
         }
     };
 
-    let parsed: Result<AudioSettings, _> = toml::from_str(&text);
+    let mut document: toml::Value = match toml::from_str(&text) {
+        Ok(document) => document,
+        Err(error) => {
+            let backup = backup_corrupt(&paths.audio, "invalid TOML");
+            warnings.push(format!(
+                "audio.toml could not be parsed ({}). It was moved to {} and the defaults are \
+                 being used.",
+                first_line(&error.to_string()),
+                backup
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|_| "the backup location".to_owned())
+            ));
+            return Loaded {
+                value: defaults,
+                warnings,
+            };
+        }
+    };
+    // JACK support was removed. Migrate old settings to the platform default
+    // instead of treating the whole file as corrupt.
+    let jack_removed = document.get("backend").and_then(toml::Value::as_str) == Some("jack");
+    if jack_removed {
+        if let Some(table) = document.as_table_mut() {
+            table.insert("backend".to_owned(), toml::Value::String("auto".to_owned()));
+        }
+    }
+    let parsed: Result<AudioSettings, _> = document.try_into();
     match parsed {
         Ok(mut settings) => {
             if settings.schema_version != AUDIO_SCHEMA_VERSION {
@@ -74,6 +100,13 @@ pub(crate) fn load_audio_settings(
                     value: defaults,
                     warnings,
                 };
+            }
+            if jack_removed {
+                warnings.push(
+                    "audio.toml selected JACK, which is no longer supported; falling back to the \
+                     platform default."
+                        .to_owned(),
+                );
             }
             if settings.backend == BackendKind::Dummy {
                 // Never persist the silent test backend (FR-42).
@@ -286,6 +319,10 @@ mod tests {
             buffer_size: 256,
             layout_index: 0,
             layout_label: "Stereo (2 → 2)".to_owned(),
+            input_l: 1,
+            input_r: 2,
+            output_l: 1,
+            output_r: 2,
             auto_reconnect: true,
             wasapi_exclusive: false,
         }
@@ -318,6 +355,23 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
             .collect();
         assert_eq!(backups.len(), 1);
+    }
+
+    #[test]
+    fn removed_jack_backend_falls_back_to_auto() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let settings = defaults();
+        let text = toml::to_string(&settings)
+            .unwrap()
+            .replace("backend = \"auto\"", "backend = \"jack\"");
+        std::fs::write(&paths.audio, text).unwrap();
+        let loaded = load_audio_settings(&paths, defaults());
+        assert_eq!(loaded.value.backend, BackendKind::Auto);
+        assert!(loaded
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("JACK")));
     }
 
     #[test]

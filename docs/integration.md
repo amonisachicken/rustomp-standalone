@@ -25,7 +25,7 @@ gui = []
 standalone = ["dep:rustomp-standalone"]
 
 [dependencies]
-rustomp-standalone = { git = "https://github.com/amonisachicken/rustomp-standalone", tag = "v0.1.0", optional = true }
+rustomp-standalone = { git = "https://github.com/amonisachicken/rustomp-standalone", tag = "v0.2.0", optional = true }
 
 [[bin]]
 name = "tube-heater-standalone"
@@ -33,8 +33,8 @@ path = "src/bin/standalone.rs"
 required-features = ["standalone"]
 ```
 
-- 不要给 `rustomp-standalone` 打开 `jack`/`asio` 默认 feature；平台包构建时再加
-  （Linux `--features standalone,jack`，Windows `--features standalone,asio`）。
+- 不要给 `rustomp-standalone` 打开 `asio` 默认 feature；Windows 包构建时再加
+  （`--features standalone,asio`）。Linux 使用 ALSA/PipeWire，不再提供 JACK。
 - 插件 crate 保持 `crate-type = ["cdylib", "lib"]`。
 - nih-plug 的 `standalone` feature **不要**打开；本框架不使用
   `nih_export_standalone`。
@@ -80,14 +80,14 @@ cargo build -p tube-heater --features standalone --bin tube-heater-standalone
 scripts/build-macos-universal.sh --package tube-heater --bin tube-heater-standalone \
   --name "Tube Heater" --app-id com.honeypieeffects.tube_heater.standalone --version 0.1.0
 
-# Linux JACK
+# Linux
 scripts/build-linux-docker.sh --package tube-heater --bin tube-heater-standalone \
   --name "Tube Heater" --app-id com.honeypieeffects.tube_heater.standalone --version 0.1.0
 ```
 
-如果插件有两个变体（mono/stereo），建议每个变体各自一个 app id，或一个 app 内用
-layout 选择器切换。v1 按 `AUDIO_IO_LAYOUTS` 顺序列出，默认第一个；`audio.toml`
-记 `layout_index` + label。
+所有 rustomp 插件都提供 stereo（2 in / 2 out）layout；standalone 固定使用该
+layout，不再回退 mono。`audio.toml` 额外保存 `input_l/input_r/output_l/output_r`
+四个 1-based 硬件通道号，分别映射到插件的 L/R 输入和输出。
 
 ## 5. `rustomp-gen` 预留（FR-07）
 

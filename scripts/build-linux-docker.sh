@@ -7,10 +7,10 @@
 # Usage:
 #   build-linux-docker.sh --package gain-example --bin gain-standalone \
 #       --name "Gain Example" --app-id com.example.gain.standalone \
-#       --version 0.1.0 [--features standalone,jack] [--out dist]
+#       --version 0.1.0 [--features standalone] [--out dist]
 set -euo pipefail
 
-PACKAGE=""; BIN=""; NAME=""; APP_ID=""; VERSION=""; FEATURES="standalone,jack"; OUT="dist"
+PACKAGE=""; BIN=""; NAME=""; APP_ID=""; VERSION=""; FEATURES="standalone"; OUT="dist"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --package) PACKAGE="$2"; shift 2 ;;

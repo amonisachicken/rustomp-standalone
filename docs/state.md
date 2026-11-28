@@ -24,19 +24,27 @@ Windows:      %USERPROFILE%\.rustomp-standalone\<app-id>\
 
 ```toml
 schema_version = 1
-backend = "auto"            # auto | cpal | jack | asio | (dummy 不落盘)
+backend = "auto"            # auto | cpal | asio | (dummy 不落盘)
 input_device = { name = "MacBook Pro Microphone", host = "CoreAudio", instance = 0 }
 output_device = { name = "MacBook Pro Speakers", host = "CoreAudio", instance = 0 }
 sample_rate = 48000
 buffer_size = 256
 layout_index = 0
 layout_label = "Stereo (2 → 2)"
+# 1-based hardware channel indices; the plugin is always stereo.
+input_l = 1
+input_r = 2
+output_l = 1
+output_r = 2
 auto_reconnect = true
 wasapi_exclusive = false
 ```
 
 - `input_device = None` 表示没有输入（output-only）；`output_device = None` 表示系统
   默认输出（仅首次启动，启动后会把实际设备写回）。
+- `input_l` / `input_r` / `output_l` / `output_r` 是 1-based 硬件通道号。插件始终使用
+  stereo（2 in / 2 out）layout；L/R 可以选同一个通道（输入复制，输出按 `(L+R)*0.5`
+  下混）。
 - 设备身份 = name + host API (+ 同名序号)。CPAL 没有稳定 device id；设备缺失时
   **不会**静默切默认输入（FR-54/FR-33）。
 - `schema_version != 1`、解析失败、或手改为 `backend = "dummy"`：文件被移走/回退，

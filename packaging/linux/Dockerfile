@@ -2,7 +2,7 @@
 #
 # Linux development/build image for rustomp-standalone.
 #
-# The release job uses this image to build the JACK-enabled Linux binary and to
+# The release job uses this image to build the Linux binary and to
 # run the headless/ Xvfb GUI smoke tests. It is intentionally based on Debian
 # bookworm with a pinned Rust version so the glibc baseline is predictable.
 FROM rust:1.93-bookworm
@@ -12,8 +12,6 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         pkg-config \
         libasound2-dev \
-        libjack-jackd2-dev \
-        jackd2 \
         libx11-dev \
         libxcb1-dev \
         libxkbcommon-dev \

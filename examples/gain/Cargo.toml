@@ -52,7 +52,6 @@ raw-window-handle = { workspace = true }
 [features]
 default = []
 standalone = ["dep:rustomp-standalone"]
-jack = ["rustomp-standalone?/jack"]
 
 [[bin]]
 name = "gain-standalone"

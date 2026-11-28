@@ -1,18 +1,17 @@
 # 当前状态
 
-> 快照：2026-11-28，v0.1.0 开发中。历史/过程见 git log 与 CHANGELOG。
+> 快照：2026-11-28，v0.2.0。历史/过程见 git log 与 CHANGELOG。
 
 ## 1. 版本
 
 | 组件 | 版本 / rev |
 |---|---|
-| rustomp-standalone | `0.1.0` |
+| rustomp-standalone | `0.2.0` |
 | nih-plug（上游 rev） | `de42101` |
 | nih-plug fork（patch） | `9d988faa…`（tag `rustomp-host-v2`） |
 | baseview | 0.4.2 + macOS 12 NSTimer patch（vendored） |
 | iced / iced_baseview | 0.14 / 0.6.0 |
 | cpal | 0.15.3 |
-| jack | 0.11.4（optional feature） |
 | Rust | 1.93.1（Homebrew）/ 1.100.0（rustup universal）；stable |
 
 ## 2. 能力
@@ -20,19 +19,18 @@
 | 能力 | 状态 | 证据 |
 |---|---|---|
 | `run<P: Plugin>(AppInfo)` 泛型宿主 | ✅ | `examples/gain`、`cargo test` |
-| iced 设置栏（后端/输入输出/采样率/buffer/layout/自动重连/延迟/xrun） | ✅ | Xvfb 截图 |
+| iced 设置栏（后端/设备/L&R 路由/采样率/buffer/自动重连/延迟/xrun） | ✅ | Xvfb 截图 |
 | 插件 editor child 嵌入（NSView/X11） | ✅ | macOS 视图树探针 + Linux X11 tree |
 | 单主循环（macOS） | ✅ | ADR-0001 |
 | CPAL 后端 | ✅ | macOS CoreAudio 输出实测 349 blocks/2s；Linux 编译 |
-| JACK 后端 | ✅ | Linux `jackd -d dummy`，3 s 549 blocks |
 | Dummy 后端（CLI only） | ✅ | 单测 + 端到端 |
-| 设备枚举/刷新/同名区分 | ✅ | `DeviceId {name,host,instance}` |
+| 设备枚举/刷新/同名区分 | ✅ | `DeviceId {name,host,instance}`；macOS 通道名 |
 | 错误映射/UI banner/诊断复制 | ✅ | 代码 + 单测 |
 | `audio.toml` 持久化 | ✅ | 单测 |
 | `state.toml` 自动保存/恢复/去抖/退出保存 | ✅ | 单测 + 端到端 |
 | 原子写 + `.bak` + 损坏备份 | ✅ | 单测 |
 | 单实例文件锁 | ✅ | headless 退出码 3 |
-| 设备丢失/自动重连状态机 | ✅ 代码/逻辑 | 真实拔插待手工；JACK shutdown 通知已接 |
+| 设备丢失/自动重连状态机 | ✅ 代码/逻辑 | 真实拔插待手工；旧 Apply stream 已修复 |
 | editor 固定尺寸 / request_resize 拒绝 | ✅ | |
 | ASIO feature 开关/占位 | 🚧 | Windows 不在本轮 |
 | macOS `.app` universal 打包 | 🟡 | 脚本 + x86_64；arm64 target + lipo |
@@ -43,7 +41,7 @@
 ## 3. 已验证环境
 
 - **macOS 12.7.6，Intel UHD 630，Xcode CLT**：
-  - `cargo test -p rustomp-standalone` 34/34；
+  - `cargo test -p rustomp-standalone` 41/41；
   - dummy 无头 2–3 s；GUI 窗口结构 2 child；iced Metal compositor；
   - CoreAudio **output-only** 实测：48 kHz/256/stereo，2 s 349 callbacks，无 xrun；
     `audio.toml` 写回实际输出设备；
@@ -52,8 +50,8 @@
   - 单实例退出码 3；`--quit-after` 干净退出；
   - Tube Heater 参考接入：headless dummy + GUI（bottom 布局 1024×902）。
 - **Linux（Docker, Debian bookworm, Rust 1.93）**：
-  - `cargo test`、`--features jack` 编译；
-  - dummy / JACK 无头；Xvfb + tiny-skia 截图。
+  - `cargo test`、`--features standalone` 编译；
+  - dummy 无头；Xvfb + tiny-skia 截图。
 - **Windows**：未验证。
 
 ## 4. 已知限制
@@ -71,18 +69,20 @@
 
 ## 5. 发布
 
-- GitHub Release：<https://github.com/amonisachicken/rustomp-standalone/releases/tag/v0.1.0>
+- 当前框架 tag：`v0.2.0`
+- Windows/ASIO handoff：`packaging/windows/ASIO-REQUIREMENTS.md`
+- 上一版 GitHub Release：<https://github.com/amonisachicken/rustomp-standalone/releases/tag/v0.1.0>
   - `gain-example-0.1.0-macOS.tar.gz`（universal `.app`，ad-hoc）
-  - `gain-example-0.1.0-Linux-x86_64.tar.gz`（JACK-enabled，含 `.desktop`/图标/install.sh）
+  - `gain-example-0.1.0-Linux-x86_64.tar.gz`（含 `.desktop`/图标/install.sh）
   - 两个 `.sha256`
-- CI：Linux（测试 + dummy/JACK + Xvfb）与 Windows `cargo check` 已通过；
+- CI：Linux（测试 + dummy + Xvfb）与 Windows `cargo check` 已通过；
   macOS runner 在本环境长期排队，未在 CI 上完成一次 macOS run（本机已验证）。
 
 ## 6. 下一步
 
-- [x] Tube Heater 真实接入：`tube-heater` 仓库 `standalone` 分支（v0.1.0 tag 依赖），headless + GUI 已验证
+- [x] Tube Heater 真实接入：`tube-heater` 仓库 `standalone` 分支（当前本地路径依赖，待 Windows 框架完成后更新 tag）
 - [ ] macOS arm64 真机 / CI universal 产物
-- [ ] 真实音频硬件矩阵（macOS USB、Linux ALSA/PipeWire、JACK 真音频）
+- [ ] 真实音频硬件矩阵（macOS USB、Linux ALSA/PipeWire、真实音频）
 - [ ] 拔插 20 次、30 min 长稳、Apply 100 次
 - [ ] Windows WASAPI + ASIO（另一位负责人）
 - [ ] Developer ID 签名/公证

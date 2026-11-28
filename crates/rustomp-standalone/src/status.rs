@@ -32,7 +32,7 @@ pub enum Phase {
 }
 
 /// The format the engine actually opened (this can differ from the requested
-/// settings when the device dictates the sample rate, e.g. JACK).
+/// settings when the device dictates the sample rate).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActualFormat {
     pub backend: BackendKind,
@@ -72,6 +72,9 @@ pub struct DeviceInfo {
     pub is_default: bool,
     /// Highest channel count supported by the device for this direction.
     pub channels: u32,
+    /// Channel names reported by the platform, in channel order. Empty when
+    /// the backend has no names; the UI then uses `Input N`/`Output N`.
+    pub channel_names: Vec<String>,
     /// Common sample rates supported by at least one configuration.
     pub sample_rates: Vec<u32>,
     /// Supported period range if the backend reports one.
@@ -83,10 +86,6 @@ impl DeviceInfo {
         self.sample_rates.is_empty() || self.sample_rates.contains(&sample_rate)
     }
 
-    pub fn supports_channels(&self, channels: u32) -> bool {
-        self.channels == 0 || self.channels >= channels
-    }
-
     pub fn supports_buffer_size(&self, buffer_size: u32) -> bool {
         match self.buffer_range {
             Some((min, max)) => (min..=max).contains(&buffer_size),
@@ -95,7 +94,7 @@ impl DeviceInfo {
     }
 }
 
-/// Device lists for the current backend. Empty for JACK/dummy, which do not
+/// Device lists for the current backend. Empty for dummy, which does not
 /// expose selectable CPAL devices.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeviceCatalog {

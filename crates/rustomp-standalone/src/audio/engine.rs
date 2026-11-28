@@ -16,8 +16,6 @@ use nih_plug::prelude::{BufferConfig, Plugin, ProcessMode};
 use super::catalog;
 use super::cpal_backend::CpalStreams;
 use super::dummy::DummyStream;
-#[cfg(feature = "jack")]
-use super::jack_backend::JackStreams;
 use super::processor::StreamStats;
 use crate::error::{AudioError, ErrorMessage};
 use crate::host::contexts::HostInitContext;
@@ -34,18 +32,13 @@ const DEVICE_CHECK_INTERVAL: Duration = Duration::from_millis(1000);
 const CATALOG_REFRESH_INTERVAL: Duration = Duration::from_millis(2000);
 
 #[allow(dead_code)]
-enum ActiveBackend<P: Plugin> {
+enum ActiveBackend {
     Cpal(CpalStreams),
     Dummy(DummyStream),
-    #[cfg(feature = "jack")]
-    Jack(JackStreams<P>),
-    #[cfg(not(feature = "jack"))]
-    #[allow(dead_code)]
-    Unused(std::marker::PhantomData<P>),
 }
 
-struct Opened<P: Plugin> {
-    backend: ActiveBackend<P>,
+struct Opened {
+    backend: ActiveBackend,
     actual: ActualFormat,
     stats: Arc<StreamStats>,
     settings: AudioSettings,
@@ -63,7 +56,7 @@ pub(crate) struct Engine<P: Plugin> {
     layouts: Vec<LayoutChoice>,
     effective: AudioSettings,
     forced_backend: Option<BackendKind>,
-    active: Option<ActiveBackend<P>>,
+    active: Option<ActiveBackend>,
     stats: Option<Arc<StreamStats>>,
     actual: Option<ActualFormat>,
     catalog: crate::status::DeviceCatalog,
@@ -73,8 +66,6 @@ pub(crate) struct Engine<P: Plugin> {
     reconnect: Option<ReconnectState>,
     last_state_snapshot: std::collections::BTreeMap<String, toml::Value>,
     state_dirty_since: Option<Instant>,
-    #[cfg_attr(not(feature = "jack"), allow(dead_code))]
-    jack_client_name: String,
     startup: bool,
 }
 
@@ -85,7 +76,6 @@ impl<P: Plugin> Engine<P> {
         layouts: Vec<LayoutChoice>,
         settings: AudioSettings,
         forced_backend: Option<BackendKind>,
-        #[cfg_attr(not(feature = "jack"), allow(dead_code))] jack_client_name: String,
     ) -> Self {
         let last_state_snapshot = host.snapshot_parameters();
         Self {
@@ -106,7 +96,6 @@ impl<P: Plugin> Engine<P> {
             // Normalise state.toml once after startup (fills in parameters that
             // were missing from an older file). Deferred by the debounce.
             state_dirty_since: Some(Instant::now()),
-            jack_client_name,
             startup: true,
         }
     }
@@ -151,7 +140,9 @@ impl<P: Plugin> Engine<P> {
 
     fn start_with(&mut self, settings: &AudioSettings) {
         self.close_active();
-        match self.open(settings) {
+        let mut settings = settings.clone();
+        settings.sync_stereo_layout(&self.layouts);
+        match self.open(&settings) {
             Ok(opened) => {
                 self.commit(opened);
                 self.publish(Phase::Running);
@@ -170,6 +161,7 @@ impl<P: Plugin> Engine<P> {
             status.error = None;
         }
 
+        settings.sync_stereo_layout(&self.layouts);
         if let Err(message) = settings.validate_basic(&self.layouts) {
             self.shared.status.write().applying = false;
             let error = ErrorMessage::new("The audio settings are invalid", message)
@@ -220,7 +212,7 @@ impl<P: Plugin> Engine<P> {
 
     /// Open streams for `settings`. On success the plugin has been initialized
     /// for the new format but `self.active` is not updated yet.
-    fn open(&mut self, settings: &AudioSettings) -> Result<Opened<P>, AudioError> {
+    fn open(&mut self, settings: &AudioSettings) -> Result<Opened, AudioError> {
         let layout = self
             .layouts
             .get(settings.layout_index)
@@ -231,6 +223,11 @@ impl<P: Plugin> Engine<P> {
                     settings.layout_index
                 ))
             })?;
+        if layout.input_channels != 2 || layout.output_channels != 2 {
+            return Err(AudioError::InvalidSettings(
+                "the standalone requires a stereo (2 in / 2 out) plugin layout".to_owned(),
+            ));
+        }
         if !layout.has_output() {
             return Err(AudioError::InvalidSettings(
                 "the selected layout has no output channels".to_owned(),
@@ -241,18 +238,6 @@ impl<P: Plugin> Engine<P> {
         let backend = match requested_backend {
             BackendKind::Auto | BackendKind::Cpal => BackendKind::Cpal,
             BackendKind::Dummy => BackendKind::Dummy,
-            BackendKind::Jack => {
-                #[cfg(feature = "jack")]
-                {
-                    BackendKind::Jack
-                }
-                #[cfg(not(feature = "jack"))]
-                {
-                    return Err(AudioError::Jack(
-                        "this build was compiled without the `jack` feature".to_owned(),
-                    ));
-                }
-            }
             BackendKind::Asio => {
                 #[cfg(all(target_os = "windows", feature = "asio"))]
                 {
@@ -300,6 +285,8 @@ impl<P: Plugin> Engine<P> {
                 let streams = DummyStream::open(
                     self.host.clone(),
                     layout.clone(),
+                    2,
+                    2,
                     settings.sample_rate,
                     settings.buffer_size,
                 )?;
@@ -314,33 +301,6 @@ impl<P: Plugin> Engine<P> {
                     stats,
                     settings: resolved,
                 })
-            }
-            BackendKind::Jack => {
-                #[cfg(feature = "jack")]
-                {
-                    let client = super::jack_backend::JackClient::connect(&self.jack_client_name)?;
-                    let sample_rate = client.sample_rate();
-                    let buffer_size = client.buffer_size();
-                    self.initialize_plugin(&layout, sample_rate, buffer_size)?;
-                    let streams = client.activate(self.host.clone(), layout.clone())?;
-                    let actual = streams.actual.clone();
-                    let stats = streams.stats.clone();
-                    resolved.sample_rate = sample_rate;
-                    resolved.buffer_size = buffer_size;
-                    resolved.input_device = None;
-                    resolved.output_device = None;
-                    resolved.sync_layout_label(&self.layouts);
-                    Ok(Opened {
-                        backend: ActiveBackend::Jack(streams),
-                        actual,
-                        stats,
-                        settings: resolved,
-                    })
-                }
-                #[cfg(not(feature = "jack"))]
-                {
-                    unreachable!("JACK is rejected above when the feature is off")
-                }
             }
         }
     }
@@ -378,7 +338,7 @@ impl<P: Plugin> Engine<P> {
         Ok(())
     }
 
-    fn commit(&mut self, opened: Opened<P>) {
+    fn commit(&mut self, opened: Opened) {
         self.actual = Some(opened.actual);
         self.stats = Some(opened.stats);
         self.active = Some(opened.backend);
@@ -622,9 +582,6 @@ impl<P: Plugin> Engine<P> {
             .unwrap_or(BackendKind::Cpal);
         self.close_active();
         let hint = match backend {
-            BackendKind::Jack => {
-                "The JACK server may have stopped. Start it again and press Apply."
-            }
             BackendKind::Cpal | BackendKind::Asio => {
                 "The device may have been unplugged or taken over by another application. Reconnect it and press Apply."
             }
@@ -633,10 +590,7 @@ impl<P: Plugin> Engine<P> {
         };
         let error = ErrorMessage::new("The audio stream stopped", message.clone()).with_hint(hint);
         self.set_error(Some(error));
-        let retriable = matches!(
-            backend,
-            BackendKind::Cpal | BackendKind::Asio | BackendKind::Jack
-        );
+        let retriable = matches!(backend, BackendKind::Cpal | BackendKind::Asio);
         if retriable && self.effective.auto_reconnect {
             self.reconnect = Some(ReconnectState {
                 attempts: 0,
@@ -799,7 +753,6 @@ mod tests {
             layouts,
             settings,
             Some(BackendKind::Dummy),
-            "test".to_owned(),
         );
         (engine, shared)
     }

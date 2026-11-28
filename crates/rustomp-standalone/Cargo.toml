@@ -47,17 +47,14 @@ iced_baseview = { workspace = true, features = ["x11"] }
 x11rb = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+coreaudio-sys = "0.2"
+core-foundation-sys = "0.8"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSScreen", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSGeometry"] }
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-jack = { version = "0.11", optional = true }
-
 [features]
 default = []
-# JACK backend (Linux mandatory for release builds; macOS optional).
-jack = ["dep:jack"]
 # Windows ASIO through CPAL. Requires the ASIO SDK; intentionally opt-in.
 asio = ["cpal/asio"]
 

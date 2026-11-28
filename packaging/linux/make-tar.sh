@@ -56,7 +56,7 @@ Run:
   $BIN_NAME
 or launch "$NAME" from your application menu.
 
-Requirements: X11 (or XWayland), ALSA/PipeWire, and optionally JACK.
+Requirements: X11 (or XWayland) and ALSA/PipeWire.
 Files are written to ~/.rustomp-standalone/$APP_ID/.
 TXT
 

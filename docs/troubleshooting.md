@@ -18,7 +18,6 @@
 ### “No audio devices are available”
 - Linux：确认 `aplay -l` 有设备、用户在 `audio` 组；容器里通常没有真实 ALSA 设备。
 - macOS：系统设置 → 隐私与安全性 → 麦克风，允许应用。
-- 选 JACK 时：确认 `jackd`/PipeWire JACK 已启动（`jack_lsp` 能看到 system 端口）。
 
 ### 没有声音
 1. 状态栏是否 RUNNING（不是 ERROR/DUMMY）？
@@ -35,19 +34,9 @@
 ## 格式/后端
 
 ### “does not support 48000 Hz” / “too few channels”
-- 用设置栏里列出的采样率/布局；设备能力由 CPAL 报告。
-- Mono 插件在只支持立体声的设备上会自动用 2 通道（输入取第一路，输出复制）。
-
-### JACK 错误
-- `JACK is not available: … SERVER_FAILED`：服务器没起。
-- 启动：`jackd -d alsa -r 48000 -p 256` 或 PipeWire 的 JACK 层。
-- 端口自动连到 `system:capture_*` / `system:playback_*`；没有 system 端口时用
-  `jack_lsp -c` 手工连接。
-- 容器里 `jackd -d dummy` 需要 `--shm-size=1g`。
-
-### ASIO
-- 只有 Windows + `--features asio` 的构建才会出现在后端列表；默认构建不需要 ASIO
-  SDK。本仓库 Windows 部分为占位，见 `packaging/windows/README.md`。
+- 用设置栏里列出的采样率和通道；设备能力由 CPAL 报告。
+- 插件固定使用 stereo layout（2 in / 2 out）；不提供 mono 回退。
+- 输入/输出通道分别在 ROUTING 的 L/R 下选择。
 
 ## 参数 / 状态文件
 

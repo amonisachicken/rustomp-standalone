@@ -20,7 +20,6 @@ crates/rustomp-standalone/src
 │   ├── engine.rs     控制线程：打开/重启、热插拔、重连、状态发布、state 保存去抖
 │   ├── catalog.rs    CPAL 设备枚举（名称+host+序号、采样率、buffer 范围、默认设备）
 │   ├── cpal_backend.rs 输入/输出 stream、格式转换、rtrb 输入环
-│   ├── jack_backend.rs JACK client/ports/process handler
 │   ├── dummy.rs      静音测试后端（CLI only）
 │   └── processor.rs  Renderer：Buffer 视图、插件 process、参数应用、panic 隔离、计量
 └── ui/mod.rs         iced shell：设置栏、状态栏、editor 占位、拒绝启动屏
@@ -32,7 +31,7 @@ crates/rustomp-standalone/src
 |---|---|
 | **GUI / main** | baseview 父窗口 run loop；iced shell；插件 editor；`GuiContext` 回调；任务队列 drain；退出 |
 | **audio control** | `Engine::run`：打开/关闭 stream；每次 Apply 重启；设备枚举/热插拔；重连退避；`state.toml` 去抖保存 |
-| **audio callbacks** | CPAL 输入回调（写 rtrb）、输出回调（Renderer::render）；JACK process；dummy 线程 |
+| **audio callbacks** | CPAL 输入回调（写 rtrb）、输出回调（Renderer::render）；dummy 线程 |
 | **plugin tasks** | 专用 worker：`P::BackgroundTask`；GUI 任务由 shell tick 执行 |
 | **quit-after watchdog** | 仅 QA：到点保存 state、Stop、退出 |
 
@@ -77,7 +76,7 @@ tasks:      Context::execute_background/gui ──ArrayQueue──► worker / s
 - 输入/输出可以是不同设备；环形缓冲容量 8 个 period，预填一个 period 静音。
 - Layout 的输入通道数必须 ≤ 输出通道数（nih-plug `Buffer` 的约束）；否则该 layout
   被隐藏。
-- Mono 插件接立体声设备时：输入取第一通道，输出复制到所有设备通道。
+- 插件固定 stereo；Render 直接把选中的硬件输入通道映射到插件 L/R，并输出到选中的硬件输出通道。
 - 采样格式：按设备支持的 `f32/f64/i8…u64` 构建对应 CPAL stream 并转换。
 
 ## 5. 控制流

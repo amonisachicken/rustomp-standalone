@@ -4,7 +4,7 @@
 
 ### 单元 / 逻辑测试
 
-`cargo test -p rustomp-standalone`（34 个，全部通过）：
+`cargo test -p rustomp-standalone`（41 个，全部通过）：
 
 | 区域 | 覆盖 |
 |---|---|
@@ -41,16 +41,15 @@
 docker build -t rustomp-standalone-linux-dev -f packaging/linux/Dockerfile .
 # 容器内：
 cargo test -p rustomp-standalone
-cargo build -p gain-example --features standalone,jack --bin gain-standalone
+cargo build -p gain-example --features standalone --bin gain-standalone
 /target/debug/gain-standalone --backend dummy --headless --seconds 2 --print-status --data-dir /tmp/t
 ```
 
 已验证：
 
-- 编译（含 `jack` feature）；
+- 编译；
 - dummy：`STATUS {"phase":"Running",...,"callbacks":38,"dummy":true}`；
-- JACK（`jackd -r -d dummy -r 48000 -p 256`，容器 `--shm-size=1g`）：
-  `STATUS {"phase":"Running","backend":"JACK","sample_rate":48000,"buffer":256,"callbacks":549}`。
+
 
 ### GUI 结构 / 像素
 
@@ -74,7 +73,6 @@ cargo build -p gain-example --features standalone,jack --bin gain-standalone
 | macOS | USB 接口拔插、默认设备切换 | 待测 |
 | macOS | Intel + Apple Silicon 真机 | arm64 产物待 CI/真机 |
 | Linux | ALSA 板载 / USB、PipeWire | 待测 |
-| Linux | JACK 真实音频 | 用 dummy driver 验证了控制路径 |
 | Windows | WASAPI / ASIO | 未开始（另有人负责） |
 | 通用 | 64/128/256/512/1024/2048 buffer | 逻辑校验 + 48k/256 实测 |
 | 通用 | 30–60 min 长稳、20 次拔插、100 次设置开关 | 待测 |
@@ -85,8 +83,8 @@ cargo build -p gain-example --features standalone,jack --bin gain-standalone
 `.github/workflows/ci.yml`：
 
 - **macOS**：`cargo test --workspace`；build `gain-standalone`；headless dummy；
-- **Linux**：apt 安装 ALSA/JACK/X11；`cargo test`；build with `jack`；headless dummy；
-  Xvfb CPU fallback 截图；JACK dummy 服务器；
+- **Linux**：apt 安装 ALSA/X11；`cargo test`；headless dummy；
+  Xvfb CPU fallback 截图；
 - **Windows（占位）**：`cargo check --workspace`，不启用 ASIO（需 SDK）；
 - **release**（tag）：macOS universal + Linux Docker tar.gz，附 SHA256；Windows 占位。
 

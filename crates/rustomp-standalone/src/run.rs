@@ -211,7 +211,6 @@ pub fn run_with_exit_code<P: Plugin>(info: AppInfo) -> i32 {
     let engine_shared = shared.clone();
     let engine_layouts = layouts.clone();
     let engine_settings = effective_settings.clone();
-    let jack_name = sanitize_jack_name(&info.app_id);
     let engine_thread = std::thread::Builder::new()
         .name("rustomp-audio-control".to_owned())
         .spawn(move || {
@@ -221,7 +220,6 @@ pub fn run_with_exit_code<P: Plugin>(info: AppInfo) -> i32 {
                 engine_layouts,
                 engine_settings,
                 forced_backend,
-                jack_name,
             );
             engine.run(command_rx);
         })
@@ -591,21 +589,3 @@ fn log_parent_window_structure(title: &str) {
 
 #[cfg(not(target_os = "macos"))]
 fn log_parent_window_structure(_title: &str) {}
-
-fn sanitize_jack_name(app_id: &str) -> String {
-    let mut name: String = app_id
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    name.truncate(48);
-    if name.is_empty() {
-        name.push_str("rustomp-standalone");
-    }
-    name
-}

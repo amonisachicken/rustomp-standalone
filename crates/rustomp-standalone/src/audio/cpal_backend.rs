@@ -30,12 +30,27 @@ const RING_PERIODS: usize = 8;
 pub(crate) struct CpalStreams {
     _input: Option<Stream>,
     _output: Stream,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
     pub actual: ActualFormat,
     pub stats: Arc<StreamStats>,
     /// The devices that were actually opened (defaults resolved). The engine
     /// writes these back to `audio.toml` after a successful start.
     pub input_id: Option<DeviceId>,
     pub output_id: DeviceId,
+}
+
+impl Drop for CpalStreams {
+    fn drop(&mut self) {
+        // Stop the old callbacks before the new streams are created. Without
+        // this, repeated Apply operations can leave CoreAudio/WASAPI streams
+        // running and eventually exhaust the device.
+        self.shutdown
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(input) = &self._input {
+            let _ = input.pause();
+        }
+        let _ = self._output.pause();
+    }
 }
 
 /// Everything needed to open a CPAL stream pair, resolved against the device
@@ -71,10 +86,12 @@ pub(crate) fn open<P: Plugin>(
     let input_channels = plan
         .input
         .as_ref()
-        .map(|_| layout.input_channels as usize)
+        .map(|input| input.config.channels as usize)
         .unwrap_or(0);
+    let output_channels = plan.output.config.channels as usize;
     let ring_capacity =
         (plan.buffer_size as usize * RING_PERIODS * input_channels.max(1)).max(4096);
+    let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (producer, consumer) = RingBuffer::<f32>::new(ring_capacity);
     let mut producer = Some(producer);
     if let Some(producer) = producer.as_mut() {
@@ -87,6 +104,12 @@ pub(crate) fn open<P: Plugin>(
     let renderer = Renderer::new(
         host.clone(),
         layout.audio_io_layout,
+        input_channels,
+        output_channels,
+        settings.input_l.saturating_sub(1) as usize,
+        settings.input_r.saturating_sub(1) as usize,
+        settings.output_l.saturating_sub(1) as usize,
+        settings.output_r.saturating_sub(1) as usize,
         plan.sample_rate as f32,
         max_block,
         if input_channels > 0 {
@@ -107,7 +130,8 @@ pub(crate) fn open<P: Plugin>(
                 input.format,
                 producer,
                 stats.clone(),
-                layout.input_channels as usize,
+                input_channels,
+                shutdown.clone(),
             )?;
             stream.play().map_err(|source| AudioError::PlayStream {
                 side: "input",
@@ -125,6 +149,7 @@ pub(crate) fn open<P: Plugin>(
         output_plan.format,
         renderer.clone(),
         stats.clone(),
+        shutdown.clone(),
     )?;
     output_stream
         .play()
@@ -146,6 +171,7 @@ pub(crate) fn open<P: Plugin>(
     let instance = CpalStreams {
         _input,
         _output: output_stream,
+        shutdown,
         input_id,
         output_id,
         stats,
@@ -156,8 +182,8 @@ pub(crate) fn open<P: Plugin>(
             output_device: plan.output.id.label(),
             sample_rate: plan.sample_rate,
             buffer_size: plan.buffer_size,
-            input_channels: layout.input_channels,
-            output_channels: layout.output_channels,
+            input_channels: input_channels as u32,
+            output_channels: output_channels as u32,
             layout_label: layout.label.clone(),
             latency_ms,
             plugin_latency_samples: plugin_latency,
@@ -218,7 +244,7 @@ fn resolve_plan(
     let output_config = choose_config(
         &output_device,
         Direction::Output,
-        layout.output_channels,
+        settings.output_l.max(settings.output_r),
         sample_rate,
         buffer_size,
         &output_id.label(),
@@ -233,7 +259,7 @@ fn resolve_plan(
         let config = choose_config(
             &device,
             Direction::Input,
-            layout.input_channels,
+            settings.input_l.max(settings.input_r),
             sample_rate,
             buffer_size,
             &input_id.label(),
@@ -321,7 +347,7 @@ struct ChosenConfig {
 fn choose_config(
     device: &Device,
     direction: Direction,
-    plugin_channels: u32,
+    requested_channels: u32,
     sample_rate: u32,
     buffer_size: u32,
     device_label: &str,
@@ -340,7 +366,7 @@ fn choose_config(
     let mut candidates: Vec<(u16, SampleFormat, SupportedBufferSize)> = Vec::new();
     for config in configs {
         let channels = config.channels();
-        if channels < plugin_channels as u16 {
+        if channels < requested_channels as u16 {
             continue;
         }
         if sample_rate < config.min_sample_rate().0 || sample_rate > config.max_sample_rate().0 {
@@ -367,7 +393,7 @@ fn choose_config(
         supported_channels.sort_unstable();
         supported_channels.dedup();
         return Err(AudioError::InvalidSettings(format!(
-            "{device_label}: no configuration supports {sample_rate} Hz, {plugin_channels} \
+            "{device_label}: no configuration supports {sample_rate} Hz, {requested_channels} \
              channel(s) and a {buffer_size} frame buffer (offered rates: {:?}, channels: {:?})",
             supported_rates, supported_channels
         )));
@@ -377,7 +403,7 @@ fn choose_config(
     // the first format CPAL offers.
     candidates.sort_by_key(|(channels, format, _)| {
         (
-            (*channels as u32).abs_diff(plugin_channels),
+            (*channels as u32).abs_diff(requested_channels),
             format_rank(*format),
         )
     });
@@ -427,6 +453,7 @@ fn build_input_stream(
     producer: Producer<f32>,
     stats: Arc<StreamStats>,
     plugin_channels: usize,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<Stream, AudioError> {
     let error_callback = {
         let stats = stats.clone();
@@ -448,6 +475,9 @@ fn build_input_stream(
                             .build_input_stream::<$ty, _, _>(
                                 config,
                                 move |data: &[$ty], _info: &cpal::InputCallbackInfo| {
+                                    if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+                                        return;
+                                    }
                                     for frame in data.chunks_exact(device_channels) {
                                         for sample in frame.iter().take(plugin_channels) {
                                             if producer.push(Sample::to_sample::<f32>(*sample)).is_err() {
@@ -503,6 +533,7 @@ fn build_output_stream<P: Plugin>(
     format: SampleFormat,
     renderer: Arc<parking_lot::Mutex<Renderer<P>>>,
     stats: Arc<StreamStats>,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<Stream, AudioError> {
     let error_callback = {
         let stats = stats.clone();
@@ -522,6 +553,10 @@ fn build_output_stream<P: Plugin>(
                             .build_output_stream::<$ty, _, _>(
                                 config,
                                 move |data: &mut [$ty], _info: &cpal::OutputCallbackInfo| {
+                                    if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+                                        data.fill(<$ty as Sample>::from_sample(0.0));
+                                        return;
+                                    }
                                     let frames = data.len() / device_channels;
                                     let mut renderer = renderer.lock();
                                     renderer.render(frames);

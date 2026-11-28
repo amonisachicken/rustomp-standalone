@@ -31,6 +31,8 @@ impl DummyStream {
     pub fn open<P: Plugin>(
         host: Arc<Host<P>>,
         layout: LayoutChoice,
+        input_channels: u32,
+        output_channels: u32,
         sample_rate: u32,
         buffer_size: u32,
     ) -> Result<Self, AudioError> {
@@ -39,6 +41,12 @@ impl DummyStream {
         let mut renderer = Renderer::new(
             host,
             layout.audio_io_layout,
+            input_channels as usize,
+            output_channels as usize,
+            0,
+            1,
+            0,
+            1,
             sample_rate as f32,
             period as usize * 2,
             None,
@@ -78,8 +86,8 @@ impl DummyStream {
                 output_device: "Dummy".to_owned(),
                 sample_rate,
                 buffer_size: period,
-                input_channels: layout.input_channels,
-                output_channels: layout.output_channels,
+                input_channels,
+                output_channels,
                 layout_label: layout.label,
                 latency_ms: period as f32 / sample_rate as f32 * 1000.0,
                 plugin_latency_samples: 0,

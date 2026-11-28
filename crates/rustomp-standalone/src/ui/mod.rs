@@ -108,7 +108,10 @@ pub(crate) enum Message {
     OutputSelected(DeviceChoice),
     SampleRateSelected(u32),
     BufferSelected(u32),
-    LayoutSelected(LayoutChoice),
+    InputLSelected(ChannelChoice),
+    InputRSelected(ChannelChoice),
+    OutputLSelected(ChannelChoice),
+    OutputRSelected(ChannelChoice),
     AutoReconnectToggled(bool),
     Apply,
     RevertDraft,
@@ -118,6 +121,19 @@ pub(crate) enum Message {
     CancelResetParams,
     CopyDiagnostics,
     Quit,
+}
+
+/// One hardware channel shown in an Input/Output dropdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChannelChoice {
+    pub index: u32,
+    pub label: String,
+}
+
+impl fmt::Display for ChannelChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label)
+    }
 }
 
 /// A pickable device, including the "system default" and "missing" pseudo
@@ -178,7 +194,7 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
             .as_ref()
             .map(|host| host.snapshot_parameters())
             .unwrap_or_default();
-        Self {
+        let mut app = Self {
             info: options.shared.info.clone(),
             shared: options.shared,
             host: options.host,
@@ -196,7 +212,10 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
             copied_at: None,
             refused: options.refused,
             ticks: 0,
-        }
+        };
+        app.clamp_input_channels();
+        app.clamp_output_channels();
+        app
     }
 
     pub fn theme(&self) -> Theme {
@@ -218,6 +237,9 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
                 self.status = self.shared.snapshot();
                 if !self.draft_dirty {
                     self.draft = self.status.settings.clone();
+                    self.draft.sync_stereo_layout(&self.layouts);
+                    self.clamp_input_channels();
+                    self.clamp_output_channels();
                 }
                 if let Some(host) = &self.host {
                     host.run_gui_tasks();
@@ -247,6 +269,7 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
             Message::InputSelected(choice) => {
                 if self.draft.input_device != choice.id {
                     self.draft.input_device = choice.id;
+                    self.clamp_input_channels();
                     self.draft_dirty = true;
                     self.apply_error = None;
                 }
@@ -255,6 +278,7 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
             Message::OutputSelected(choice) => {
                 if self.draft.output_device != choice.id {
                     self.draft.output_device = choice.id;
+                    self.clamp_output_channels();
                     self.draft_dirty = true;
                     self.apply_error = None;
                 }
@@ -276,13 +300,33 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
                 }
                 Task::none()
             }
-            Message::LayoutSelected(layout) => {
-                if self.draft.layout_index != layout.index {
-                    self.draft.layout_index = layout.index;
-                    self.draft.layout_label = layout.label.clone();
-                    if !layout.has_input() {
-                        self.draft.input_device = None;
-                    }
+            Message::InputLSelected(choice) => {
+                if self.draft.input_l != choice.index {
+                    self.draft.input_l = choice.index;
+                    self.draft_dirty = true;
+                    self.apply_error = None;
+                }
+                Task::none()
+            }
+            Message::InputRSelected(choice) => {
+                if self.draft.input_r != choice.index {
+                    self.draft.input_r = choice.index;
+                    self.draft_dirty = true;
+                    self.apply_error = None;
+                }
+                Task::none()
+            }
+            Message::OutputLSelected(choice) => {
+                if self.draft.output_l != choice.index {
+                    self.draft.output_l = choice.index;
+                    self.draft_dirty = true;
+                    self.apply_error = None;
+                }
+                Task::none()
+            }
+            Message::OutputRSelected(choice) => {
+                if self.draft.output_r != choice.index {
+                    self.draft.output_r = choice.index;
                     self.draft_dirty = true;
                     self.apply_error = None;
                 }
@@ -351,10 +395,11 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
 
     fn validate_draft(&self) -> Result<(), String> {
         self.draft.validate_basic(&self.layouts)?;
-        let layout = self
-            .layouts
-            .get(self.draft.layout_index)
-            .ok_or_else(|| "The selected layout no longer exists.".to_owned())?;
+        let mut draft = self.draft.clone();
+        draft.sync_stereo_layout(&self.layouts);
+        if self.layouts.get(draft.layout_index).is_none() {
+            return Err("The selected layout no longer exists.".to_owned());
+        }
 
         let cpal_backend = matches!(
             self.draft.backend,
@@ -387,11 +432,15 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
                 .or_else(|| catalog.outputs.first())
                 .ok_or_else(|| "No output device is available.".to_owned())?,
         };
-        if !output.supports_channels(layout.output_channels) {
+        if output.channels > 0
+            && (draft.output_l > output.channels || draft.output_r > output.channels)
+        {
             return Err(format!(
-                "\"{}\" does not offer {} output channel(s).",
+                "\"{}\" has {} output channel(s); selected output channels are {}/{}.",
                 output.id.label(),
-                layout.output_channels
+                output.channels,
+                draft.output_l,
+                draft.output_r
             ));
         }
         if !output.supports_sample_rate(self.draft.sample_rate) {
@@ -409,7 +458,7 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
             ));
         }
 
-        if layout.has_input() {
+        {
             let input = match self.draft.input_device.as_ref() {
                 Some(id) => catalog.find_input(id).ok_or_else(|| {
                     format!(
@@ -424,11 +473,15 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
                     .or_else(|| catalog.inputs.first())
                     .ok_or_else(|| "No input device is available.".to_owned())?,
             };
-            if !input.supports_channels(layout.input_channels) {
+            if input.channels > 0
+                && (draft.input_l > input.channels || draft.input_r > input.channels)
+            {
                 return Err(format!(
-                    "\"{}\" does not offer {} input channel(s).",
+                    "\"{}\" has {} input channel(s); selected input channels are {}/{}.",
                     input.id.label(),
-                    layout.input_channels
+                    input.channels,
+                    draft.input_l,
+                    draft.input_r
                 ));
             }
             if !input.supports_sample_rate(self.draft.sample_rate) {
@@ -513,24 +566,97 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
         options
     }
 
-    fn layout_for_draft(&self) -> Option<&LayoutChoice> {
-        self.layouts.get(self.draft.layout_index)
+    fn selected_input_info(&self) -> Option<&DeviceInfo> {
+        self.draft
+            .input_device
+            .as_ref()
+            .and_then(|id| self.status.catalog.find_input(id))
+            .or_else(|| {
+                self.status
+                    .catalog
+                    .inputs
+                    .iter()
+                    .find(|device| device.is_default)
+                    .or_else(|| self.status.catalog.inputs.first())
+            })
+    }
+
+    fn selected_output_info(&self) -> Option<&DeviceInfo> {
+        self.draft
+            .output_device
+            .as_ref()
+            .and_then(|id| self.status.catalog.find_output(id))
+            .or_else(|| {
+                self.status
+                    .catalog
+                    .outputs
+                    .iter()
+                    .find(|device| device.is_default)
+                    .or_else(|| self.status.catalog.outputs.first())
+            })
+    }
+
+    fn channel_label(info: Option<&DeviceInfo>, index: u32, is_input: bool) -> String {
+        let fallback = || format!("{} {}", if is_input { "Input" } else { "Output" }, index);
+        info.and_then(|device| device.channel_names.get(index.saturating_sub(1) as usize))
+            .filter(|name| !name.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(fallback)
+    }
+
+    fn channel_options(&self, info: Option<&DeviceInfo>, is_input: bool) -> Vec<ChannelChoice> {
+        let count = info
+            .map(|device| device.channels)
+            .filter(|channels| *channels > 0)
+            .unwrap_or(2)
+            .max(1);
+        (1..=count)
+            .map(|index| ChannelChoice {
+                index,
+                label: Self::channel_label(info, index, is_input),
+            })
+            .collect()
+    }
+
+    fn selected_channel(options: &[ChannelChoice], index: u32) -> Option<ChannelChoice> {
+        options.iter().find(|choice| choice.index == index).cloned()
+    }
+
+    fn clamp_input_channels(&mut self) {
+        let channels = self
+            .selected_input_info()
+            .map(|device| device.channels)
+            .filter(|channels| *channels > 0)
+            .unwrap_or(2);
+        self.draft.input_l = self.draft.input_l.clamp(1, channels.max(1));
+        self.draft.input_r = self.draft.input_r.clamp(1, channels.max(1));
+        if channels == 1 {
+            self.draft.input_l = 1;
+            self.draft.input_r = 1;
+        }
+    }
+
+    fn clamp_output_channels(&mut self) {
+        let channels = self
+            .selected_output_info()
+            .map(|device| device.channels)
+            .filter(|channels| *channels > 0)
+            .unwrap_or(2);
+        self.draft.output_l = self.draft.output_l.clamp(1, channels.max(1));
+        self.draft.output_r = self.draft.output_r.clamp(1, channels.max(1));
+        if channels == 1 {
+            self.draft.output_l = 1;
+            self.draft.output_r = 1;
+        }
     }
 
     fn input_options(&self) -> Vec<DeviceChoice> {
-        let Some(layout) = self.layout_for_draft() else {
-            return vec![DeviceChoice::none()];
-        };
-        if !layout.has_input() {
-            return vec![DeviceChoice::none()];
-        }
         let mut options = vec![DeviceChoice::system_default()];
         options.extend(
             self.status
                 .catalog
                 .inputs
                 .iter()
-                .filter(|device| device.supports_channels(layout.input_channels))
                 .map(DeviceChoice::from_device),
         );
         if let Some(selected) = &self.draft.input_device {
@@ -541,20 +667,19 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
                 options.push(DeviceChoice::missing(selected));
             }
         }
+        if options.len() == 1 {
+            options.push(DeviceChoice::none());
+        }
         options
     }
 
     fn output_options(&self) -> Vec<DeviceChoice> {
-        let Some(layout) = self.layout_for_draft() else {
-            return vec![DeviceChoice::system_default()];
-        };
         let mut options = vec![DeviceChoice::system_default()];
         options.extend(
             self.status
                 .catalog
                 .outputs
                 .iter()
-                .filter(|device| device.supports_channels(layout.output_channels))
                 .map(DeviceChoice::from_device),
         );
         if let Some(selected) = &self.draft.output_device {
@@ -579,17 +704,7 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
                     .map(DeviceChoice::from_device)
                     .unwrap_or_else(|| DeviceChoice::missing(id))
             })
-            .unwrap_or_else(|| {
-                if self
-                    .layout_for_draft()
-                    .map(LayoutChoice::has_input)
-                    .unwrap_or(false)
-                {
-                    DeviceChoice::system_default()
-                } else {
-                    DeviceChoice::none()
-                }
-            })
+            .unwrap_or_else(DeviceChoice::system_default)
     }
 
     fn selected_output(&self) -> DeviceChoice {
@@ -691,16 +806,11 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
             .into(),
         ));
 
-        if matches!(self.draft.backend, BackendKind::Jack | BackendKind::Dummy) {
+        if matches!(self.draft.backend, BackendKind::Dummy) {
             settings_column = settings_column.push(
-                text(match self.draft.backend {
-                    BackendKind::Jack => {
-                        "JACK dictates the sample rate and buffer size. Devices are JACK ports."
-                    }
-                    _ => "The dummy backend has no devices.",
-                })
-                .size(11)
-                .color(MUTED),
+                text("The dummy backend has no devices.")
+                    .size(11)
+                    .color(MUTED),
             );
         } else {
             settings_column = settings_column.push(labeled(
@@ -727,17 +837,70 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
                 .text_size(13)
                 .into(),
             ));
-            if self
-                .layout_for_draft()
-                .map(LayoutChoice::has_input)
-                .unwrap_or(false)
-            {
-                settings_column = settings_column.push(
-                    text("Use headphones: speaker monitoring can feed back into the input.")
-                        .size(10)
-                        .color(WARN),
-                );
-            }
+            settings_column = settings_column.push(
+                text("Use headphones: speaker monitoring can feed back into the input.")
+                    .size(10)
+                    .color(WARN),
+            );
+
+            let input_info = self.selected_input_info();
+            let output_info = self.selected_output_info();
+            let input_choices = self.channel_options(input_info, true);
+            let output_choices = self.channel_options(output_info, false);
+            let selected_l = Self::selected_channel(&input_choices, self.draft.input_l);
+            let selected_r = Self::selected_channel(&input_choices, self.draft.input_r);
+            let selected_out_l = Self::selected_channel(&output_choices, self.draft.output_l);
+            let selected_out_r = Self::selected_channel(&output_choices, self.draft.output_r);
+            settings_column = settings_column.push(section_label("ROUTING"));
+            settings_column = settings_column.push(text("L").size(13).color(TEXT));
+            settings_column = settings_column.push(labeled(
+                "Input",
+                pick_list(input_choices.clone(), selected_l, Message::InputLSelected)
+                    .width(Length::Fill)
+                    .padding(8)
+                    .text_size(13)
+                    .into(),
+            ));
+            settings_column = settings_column.push(labeled(
+                "Output",
+                pick_list(
+                    output_choices.clone(),
+                    selected_out_l,
+                    Message::OutputLSelected,
+                )
+                .width(Length::Fill)
+                .padding(8)
+                .text_size(13)
+                .into(),
+            ));
+            settings_column = settings_column.push(text("R").size(13).color(TEXT));
+            settings_column = settings_column.push(labeled(
+                "Input",
+                pick_list(input_choices, selected_r, Message::InputRSelected)
+                    .width(Length::Fill)
+                    .padding(8)
+                    .text_size(13)
+                    .into(),
+            ));
+            settings_column = settings_column.push(labeled(
+                "Output",
+                pick_list(output_choices, selected_out_r, Message::OutputRSelected)
+                    .width(Length::Fill)
+                    .padding(8)
+                    .text_size(13)
+                    .into(),
+            ));
+            settings_column = settings_column.push(
+                text(format!(
+                    "Routing: input {}/{} → L/R, output L/R → {}/{}",
+                    self.draft.input_l,
+                    self.draft.input_r,
+                    self.draft.output_l,
+                    self.draft.output_r
+                ))
+                .size(10)
+                .color(FAINT),
+            );
         }
 
         settings_column = settings_column.push(section_label("FORMAT"));
@@ -759,18 +922,6 @@ impl<P: nih_plug::prelude::Plugin> ShellApp<P> {
                 self.buffer_options(),
                 Some(self.draft.buffer_size),
                 Message::BufferSelected,
-            )
-            .width(Length::Fill)
-            .padding(8)
-            .text_size(13)
-            .into(),
-        ));
-        settings_column = settings_column.push(labeled(
-            "Channel layout",
-            pick_list(
-                self.layouts.clone(),
-                self.layout_for_draft().cloned(),
-                Message::LayoutSelected,
             )
             .width(Length::Fill)
             .padding(8)

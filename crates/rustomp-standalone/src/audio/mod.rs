@@ -3,9 +3,8 @@
 //! Audio engine: device catalog, backends and the realtime renderer.
 
 pub(crate) mod catalog;
+pub(crate) mod channel_names;
 pub(crate) mod cpal_backend;
 pub(crate) mod dummy;
 pub(crate) mod engine;
-#[cfg(feature = "jack")]
-pub(crate) mod jack_backend;
 pub(crate) mod processor;

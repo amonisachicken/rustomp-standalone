@@ -1,4 +1,7 @@
-# Windows packaging — placeholder
+# Windows packaging — handoff
+
+See **[ASIO-REQUIREMENTS.md](ASIO-REQUIREMENTS.md)** for the full Windows/ASIO
+specification and acceptance criteria.
 
 Windows is intentionally **out of scope for the first implementation round**
 (another developer owns it). The framework code itself is platform-neutral: CPAL

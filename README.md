@@ -14,19 +14,18 @@
 | 项 | 状态 |
 |---|---|
 | 通用 `run<P: Plugin>` / `AppInfo` | ✅ |
-| 框架设置 UI（iced 0.14，设备/采样率/buffer/layout/延迟/xrun） | ✅ |
+| 框架设置 UI（iced 0.14，设备/L&R 路由/采样率/buffer/延迟/xrun） | ✅ 强制 stereo；L/R 独立硬件通道 |
 | 插件 editor 嵌入（baseview child view） | ✅ macOS（NSView，结构探针）/ Linux（X11 child） |
 | CPAL 后端（CoreAudio / ALSA / WASAPI 代码路径） | ✅ macOS 实测打开；Linux 编译 + 设备错误路径 |
-| JACK 后端（`jack` feature） | ✅ Linux `jackd -d dummy` 实测（48 kHz / 256，549 blocks / 3 s） |
 | Dummy 测试后端（仅 `--backend dummy`） | ✅ |
 | `audio.toml` / `state.toml`（原子写、`.bak`、损坏回退、0600/0700） | ✅ 单测 + 端到端 |
 | 参数去抖保存 / 退出保存 / 恢复 | ✅ |
 | 单实例（文件锁，第二个实例明确拒绝） | ✅ 无头路径实测；拒绝窗口为 iced UI |
 | 设备轮询 / 丢失 / 自动重连状态机 | ✅ 代码 + mock/逻辑测试；真实 USB 拔插待手工矩阵 |
-| ASIO（Windows，可选 feature） | 🚧 仅占位与构建开关；Windows 由其他人负责 |
+| ASIO（Windows，可选 feature） | 🚧 构建开关/需求文档已就绪；Windows 实现由其他人负责 |
 | macOS `.app` universal 打包 | ✅ 本机 x86_64+arm64 lipo 产物 + tar.gz |
 | Linux tar.gz / `.desktop` / install.sh | ✅ Docker 脚本 |
-| Windows exe/7z | 🚧 `packaging/windows/README.md` 占位 |
+| Windows exe/7z | 🚧 handoff 需求：`packaging/windows/ASIO-REQUIREMENTS.md` |
 | macOS 公证 / Windows Authenticode | ❌ 无 Developer ID；见打包文档 |
 
 详细能力、验证记录与限制见 **[docs/status.md](docs/status.md)**。
@@ -96,7 +95,7 @@ nih_plug = { git = "https://github.com/amonisachicken/nih-plug.git", rev = "9d98
 standalone = ["dep:rustomp-standalone"]
 
 [dependencies]
-rustomp-standalone = { git = "https://github.com/amonisachicken/rustomp-standalone", tag = "v0.1.0", optional = true }
+rustomp-standalone = { git = "https://github.com/amonisachicken/rustomp-standalone", tag = "v0.2.0", optional = true }
 
 [[bin]]
 name = "tube-heater-standalone"
@@ -161,10 +160,10 @@ cargo build -p gain-example --features standalone --bin gain-standalone
 ./target/debug/gain-standalone
 ```
 
-### Linux（Docker，含 JACK）
+### Linux（Docker）
 
 ```bash
-packaging/linux/Dockerfile 构建的镜像包含 Rust 1.93 + ALSA/JACK/X11/Xvfb：
+packaging/linux/Dockerfile 构建的镜像包含 Rust 1.93 + ALSA/X11/Xvfb：
 
 docker build -t rustomp-standalone-linux-dev -f packaging/linux/Dockerfile .
 
@@ -172,16 +171,9 @@ docker run --rm -v "$PWD":/work -v rustomp-cargo-registry:/usr/local/cargo/regis
   -v rustomp-target-linux:/target -e CARGO_TARGET_DIR=/target \
   -w /work rustomp-standalone-linux-dev bash -c '
     cargo test -p rustomp-standalone
-    cargo build -p gain-example --features standalone,jack --bin gain-standalone
+    cargo build -p gain-example --features standalone --bin gain-standalone
     /target/debug/gain-standalone --backend dummy --headless --seconds 2 --print-status --data-dir /tmp/t
   '
-```
-
-JACK 实测（容器需要 `--shm-size=1g`）：
-
-```bash
-jackd -r -d dummy -r 48000 -p 256 &
-./target/debug/gain-standalone --backend jack --headless --seconds 3 --print-status --data-dir /tmp/j
 ```
 
 Xvfb GUI 截图：
@@ -239,7 +231,7 @@ tar.gz 里包含 `bin/`、`.desktop`、512 px 图标、`install.sh`、README、S
 |---|---|---|---|
 | 架构 | universal x86_64 + arm64（脚本） | x64 | x86_64 |
 | 默认后端 | CoreAudio (CPAL) | WASAPI (CPAL，占位) | ALSA / PipeWire (CPAL) |
-| 可选后端 | JACK（feature） | ASIO（feature，占位）、JACK | JACK（feature） |
+| 可选后端 | — | ASIO（feature，占位） | — |
 | editor 父窗口 | NSView child | Win32 HWND child | X11 child |
 | 输入权限 | 麦克风 TCC + Info.plist | 无 | 无 |
 | 签名 | ad-hoc；Developer ID 可选 | 占位 | 无 |
@@ -247,14 +239,14 @@ tar.gz 里包含 `bin/`、`.desktop`、512 px 图标、`install.sh`、README、S
 
 ---
 
-## 已知限制（v0.1）
+## 已知限制（v0.2）
 
-- 只支持插件主输入/输出端口；带 aux/sidechain 的 layout 会被隐藏（首版范围）；
+- 插件固定使用 stereo（2 in / 2 out）layout；只支持主输入/输出端口，aux/sidechain 不启用；
 - 无 MIDI 输入、无录音、无自动化、无命名预设；
 - 音频后端在控制线程打开；macOS 首次访问虚拟/真实输入设备时，系统权限弹窗可能让
   “打开设备”阻塞（UI 仍可操作，状态栏停在 STARTING）；
 - 自动重连靠轮询 + stream error；真实 USB 拔插/系统默认设备切换还没有完整手工矩阵；
-- ASIO 只有 feature 开关和 UI 入口，未在 Windows 上编译/测试；
+- ASIO 只有 feature 开关、CPAL host 接线和需求文档，未在 Windows 上编译/测试；
 - macOS 无 Developer ID、未公证；universal 的 arm64 slice 依赖交叉 target 或 CI；
 - iced 设置栏为固定宽度 340 px；插件 editor 尺寸固定（FR-73）。
 
@@ -271,13 +263,17 @@ tar.gz 里包含 `bin/`、`.desktop`、512 px 图标、`install.sh`、README、S
 - [docs/testing.md](docs/testing.md) — 自动化 + 手工矩阵
 - [docs/troubleshooting.md](docs/troubleshooting.md) — 排障
 - [docs/status.md](docs/status.md) — 当前快照与下一步
+- [packaging/windows/ASIO-REQUIREMENTS.md](packaging/windows/ASIO-REQUIREMENTS.md) — Windows/ASIO handoff
 
 ---
 
 ## 发布
 
-[v0.1.0](https://github.com/amonisachicken/rustomp-standalone/releases/tag/v0.1.0)：
-macOS universal `.app`（ad-hoc）+ Linux x86_64 tar.gz（JACK-enabled）+ SHA256。
+当前框架 tag：`v0.2.0`（Windows/ASIO handoff 见
+`packaging/windows/ASIO-REQUIREMENTS.md`）。
+
+上一版 GitHub Release [v0.1.0](https://github.com/amonisachicken/rustomp-standalone/releases/tag/v0.1.0)：
+macOS universal `.app`（ad-hoc）+ Linux x86_64 tar.gz + SHA256。
 
 ## 参考接入
 

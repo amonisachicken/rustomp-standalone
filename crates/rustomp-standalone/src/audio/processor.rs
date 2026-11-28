@@ -131,8 +131,18 @@ impl BlockBuffers {
 /// The realtime renderer. Lives in the output callback closure.
 pub(crate) struct Renderer<P: Plugin> {
     host: Arc<Host<P>>,
+    /// Channels the plugin layout expects/produces.
     main_input_channels: usize,
     main_output_channels: usize,
+    /// Channels actually opened on the input/output CPAL devices. These may
+    /// differ from the plugin layout; the renderer maps between them.
+    device_input_channels: usize,
+    device_output_channels: usize,
+    /// Zero-based hardware channel selections from `AudioSettings`.
+    input_l: usize,
+    input_r: usize,
+    output_l: usize,
+    output_r: usize,
     buffers: BlockBuffers,
     input: Option<Consumer<f32>>,
     input_interleaved: Vec<f32>,
@@ -146,6 +156,12 @@ impl<P: Plugin> Renderer<P> {
     pub fn new(
         host: Arc<Host<P>>,
         layout: nih_plug::prelude::AudioIOLayout,
+        device_input_channels: usize,
+        device_output_channels: usize,
+        input_l: usize,
+        input_r: usize,
+        output_l: usize,
+        output_r: usize,
         sample_rate: f32,
         max_block: usize,
         input: Option<Consumer<f32>>,
@@ -170,32 +186,20 @@ impl<P: Plugin> Renderer<P> {
             host,
             main_input_channels,
             main_output_channels,
+            device_input_channels,
+            device_output_channels,
+            input_l,
+            input_r,
+            output_l,
+            output_r,
             buffers: BlockBuffers::new(main_output_channels, max_block),
             input,
-            input_interleaved: vec![0.0; max_block * main_input_channels.max(1)],
-            output_interleaved: vec![0.0; max_block * main_output_channels.max(1)],
+            input_interleaved: vec![0.0; max_block * device_input_channels.max(1)],
+            output_interleaved: vec![0.0; max_block * device_output_channels.max(1)],
             output_events: Vec::with_capacity(128),
             transport,
             stats,
         }
-    }
-
-    /// Process one block with input already supplied as interleaved f32 (used
-    /// by backends that hand us the input samples directly, e.g. JACK).
-    #[cfg_attr(not(feature = "jack"), allow(dead_code))]
-    pub fn render_with_input(&mut self, frames: usize, input: &[f32]) {
-        let frames = frames.min(self.buffers.max_block);
-        if frames == 0 {
-            return;
-        }
-        let needed = frames * self.main_input_channels;
-        let available = input.len().min(needed);
-        self.input_interleaved[..available].copy_from_slice(&input[..available]);
-        if available < needed {
-            self.input_interleaved[available..needed].fill(0.0);
-            self.stats.xruns.fetch_add(1, Ordering::Relaxed);
-        }
-        self.render_prepared(frames);
     }
 
     /// Process one block. Input is pulled from the lock-free ring; output is
@@ -209,7 +213,7 @@ impl<P: Plugin> Renderer<P> {
         // 1. Pull device input from the lock-free ring. Missing samples become
         //    silence and count as an underrun (input/output clock mismatch).
         if let Some(input) = self.input.as_mut() {
-            let needed = frames * self.main_input_channels;
+            let needed = frames * self.device_input_channels;
             let mut written = 0;
             while written < needed {
                 match input.pop() {
@@ -225,7 +229,7 @@ impl<P: Plugin> Renderer<P> {
                 self.stats.xruns.fetch_add(1, Ordering::Relaxed);
             }
         } else {
-            let needed = frames * self.main_input_channels;
+            let needed = frames * self.device_input_channels;
             self.input_interleaved[..needed].fill(0.0);
         }
 
@@ -236,13 +240,16 @@ impl<P: Plugin> Renderer<P> {
         // 2. Apply GUI parameter changes at a block boundary.
         self.host.apply_pending_parameters();
 
-        // 3. Deinterleave into the plugin buffer; zero channels the plugin
-        //    should produce itself.
+        // 3. Map the selected hardware input channels to the plugin's stereo
+        //    L/R inputs. The plugin is always a 2-in/2-out layout.
+        let device_in = self.device_input_channels;
+        let selected_input = [self.input_l, self.input_r];
         for channel in 0..self.main_output_channels {
             let destination = &mut self.buffers.main[channel][..frames];
-            if channel < self.main_input_channels {
+            if channel < 2 && channel < self.main_input_channels && device_in > 0 {
+                let source_channel = selected_input[channel].min(device_in - 1);
                 for (frame, sample) in destination.iter_mut().enumerate() {
-                    *sample = self.input_interleaved[frame * self.main_input_channels + channel];
+                    *sample = self.input_interleaved[frame * device_in + source_channel];
                 }
             } else {
                 destination.fill(0.0);
@@ -254,8 +261,12 @@ impl<P: Plugin> Renderer<P> {
             let buffers = &mut self.buffers;
             unsafe {
                 buffers.buffer.set_slices(frames, |slices| {
-                    for (channel, slice) in slices.iter_mut().enumerate() {
-                        *slice = std::slice::from_raw_parts_mut(buffers.main_ptrs[channel], frames);
+                    // `set_slices()` leaves the existing slice vector in place;
+                    // it must be repopulated with the current block length. The
+                    // vector's capacity was reserved in `BlockBuffers::new`.
+                    slices.clear();
+                    for &ptr in &buffers.main_ptrs {
+                        slices.push(std::slice::from_raw_parts_mut(ptr, frames));
                     }
                 });
             }
@@ -313,12 +324,32 @@ impl<P: Plugin> Renderer<P> {
             }
         }
 
-        // 6. Interleave the result and update meters.
+        // 6. Map the plugin's stereo L/R to the selected hardware output
+        //    channels. Selecting the same output for both channels downmixes
+        //    with 0.5 * (L + R); unused hardware outputs stay silent.
+        let device_out = self.device_output_channels;
         let mut peak = 0.0f32;
         for frame in 0..frames {
-            for channel in 0..self.main_output_channels {
-                let sample = self.buffers.main[channel][frame];
-                self.output_interleaved[frame * self.main_output_channels + channel] = sample;
+            let base = frame * device_out;
+            for channel in 0..device_out {
+                self.output_interleaved[base + channel] = 0.0;
+            }
+            if device_out == 0 {
+                continue;
+            }
+            let left = self.buffers.main[0][frame];
+            let right = self.buffers.main.get(1).map(|ch| ch[frame]).unwrap_or(left);
+            let out_l = self.output_l.min(device_out - 1);
+            let out_r = self.output_r.min(device_out - 1);
+            if out_l == out_r {
+                let mixed = 0.5 * (left + right);
+                self.output_interleaved[base + out_l] = mixed;
+            } else {
+                self.output_interleaved[base + out_l] = left;
+                self.output_interleaved[base + out_r] = right;
+            }
+            for channel in 0..device_out {
+                let sample = self.output_interleaved[base + channel];
                 let absolute = sample.abs();
                 if absolute > peak {
                     peak = absolute;
@@ -335,14 +366,21 @@ impl<P: Plugin> Renderer<P> {
         &self.output_interleaved
     }
 
+    /// Number of channels in `output()`; this is the device output count after
+    /// channel mapping.
     pub fn main_output_channels(&self) -> usize {
-        self.main_output_channels
+        self.device_output_channels
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::test_plugin::TestPlugin;
+    use crate::host::TaskQueues;
+    use nih_plug::prelude::AudioIOLayout;
+    use rtrb::RingBuffer;
+    use std::num::NonZeroU32;
 
     #[test]
     fn peak_only_moves_up() {
@@ -351,5 +389,167 @@ mod tests {
         stats.update_peak(0.5);
         stats.update_peak(0.1);
         assert_eq!(stats.peak(), 0.5);
+    }
+
+    #[test]
+    fn renderer_calls_plugin_process_and_maps_channels() {
+        let params = Arc::new(crate::host::test_plugin::TestParams::default());
+        let plugin = TestPlugin {
+            params: params.clone(),
+            process_calls: Arc::new(AtomicU64::new(0)),
+        };
+        let host = Host::new(plugin, params, Box::new(|_| {}), TaskQueues::new());
+        let stats = StreamStats::new();
+        let (mut producer, consumer) = RingBuffer::<f32>::new(1024);
+        let layout = AudioIOLayout {
+            main_input_channels: NonZeroU32::new(2),
+            main_output_channels: NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        };
+        let mut renderer = Renderer::new(
+            host,
+            layout,
+            2,
+            2,
+            0,
+            1,
+            0,
+            1,
+            48_000.0,
+            64,
+            Some(consumer),
+            stats,
+        );
+        for _ in 0..64 * 2 {
+            producer.push(1.0).unwrap();
+        }
+        renderer.render(64);
+        // TestPlugin applies its default 0.5 gain; the renderer must expose the
+        // plugin output rather than the input dry signal.
+        assert!((renderer.output()[0] - 0.5).abs() < 1e-6);
+        assert!((renderer.output()[1] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn renderer_maps_stereo_plugin_to_mono_device() {
+        let params = Arc::new(crate::host::test_plugin::TestParams::default());
+        let plugin = TestPlugin {
+            params: params.clone(),
+            process_calls: Arc::new(AtomicU64::new(0)),
+        };
+        let host = Host::new(plugin, params, Box::new(|_| {}), TaskQueues::new());
+        let stats = StreamStats::new();
+        let (mut producer, consumer) = RingBuffer::<f32>::new(1024);
+        let layout = AudioIOLayout {
+            main_input_channels: NonZeroU32::new(2),
+            main_output_channels: NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        };
+        let mut renderer = Renderer::new(
+            host,
+            layout,
+            2,
+            1,
+            0,
+            1,
+            0,
+            0,
+            48_000.0,
+            64,
+            Some(consumer),
+            stats,
+        );
+        for _ in 0..64 {
+            producer.push(1.0).unwrap(); // L
+            producer.push(0.0).unwrap(); // R
+        }
+        renderer.render(64);
+        // Stereo plugin output L=0.5, R=0.0; mono device gets the average.
+        assert!((renderer.output()[0] - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn renderer_maps_selected_hardware_channels() {
+        let params = Arc::new(crate::host::test_plugin::TestParams::default());
+        let plugin = TestPlugin {
+            params: params.clone(),
+            process_calls: Arc::new(AtomicU64::new(0)),
+        };
+        let host = Host::new(plugin, params, Box::new(|_| {}), TaskQueues::new());
+        let stats = StreamStats::new();
+        let (mut producer, consumer) = RingBuffer::<f32>::new(1024);
+        let layout = AudioIOLayout {
+            main_input_channels: NonZeroU32::new(2),
+            main_output_channels: NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        };
+        // Device channels 1..4; plugin L/R comes from inputs 3/4; outputs go
+        // to device channels 2/4.
+        let mut renderer = Renderer::new(
+            host,
+            layout,
+            4,
+            4,
+            2,
+            3,
+            1,
+            3,
+            48_000.0,
+            64,
+            Some(consumer),
+            stats,
+        );
+        for _ in 0..64 {
+            producer.push(0.0).unwrap(); // 1
+            producer.push(0.0).unwrap(); // 2
+            producer.push(1.0).unwrap(); // 3 -> L
+            producer.push(0.0).unwrap(); // 4 -> R
+        }
+        renderer.render(64);
+        let out = renderer.output();
+        assert!((out[0] - 0.0).abs() < 1e-6);
+        assert!((out[1] - 0.5).abs() < 1e-6); // L at output 2
+        assert!((out[2] - 0.0).abs() < 1e-6);
+        assert!((out[3] - 0.0).abs() < 1e-6); // R at output 4 (input was 0)
+    }
+
+    #[test]
+    fn same_output_channel_downmixes_lr() {
+        let params = Arc::new(crate::host::test_plugin::TestParams::default());
+        let plugin = TestPlugin {
+            params: params.clone(),
+            process_calls: Arc::new(AtomicU64::new(0)),
+        };
+        let host = Host::new(plugin, params, Box::new(|_| {}), TaskQueues::new());
+        let stats = StreamStats::new();
+        let (mut producer, consumer) = RingBuffer::<f32>::new(1024);
+        let layout = AudioIOLayout {
+            main_input_channels: NonZeroU32::new(2),
+            main_output_channels: NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        };
+        let mut renderer = Renderer::new(
+            host,
+            layout,
+            2,
+            2,
+            0,
+            1,
+            1,
+            1,
+            48_000.0,
+            64,
+            Some(consumer),
+            stats,
+        );
+        for _ in 0..64 {
+            producer.push(1.0).unwrap();
+            producer.push(0.0).unwrap();
+        }
+        renderer.render(64);
+        // Plugin output L=0.5, R=0; both mapped to output 2 -> 0.25.
+        let out = renderer.output();
+        assert!((out[0] - 0.0).abs() < 1e-6);
+        assert!((out[1] - 0.25).abs() < 1e-6);
     }
 }

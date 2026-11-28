@@ -57,7 +57,7 @@ jobs:
           path: dist/*
 
   linux:
-    name: Linux (tests + dummy/jack/Xvfb)
+    name: Linux (tests + dummy/Xvfb)
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -67,14 +67,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            libasound2-dev libjack-jackd2-dev jackd2 libx11-dev libxcb1-dev \
+            libasound2-dev libx11-dev libxcb1-dev \
             libxkbcommon-dev libxrandr-dev libxi-dev libxcursor-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libvulkan-dev mesa-vulkan-drivers xvfb x11-utils imagemagick
       - name: Tests
         run: cargo test --workspace --locked
-      - name: Build (with JACK)
-        run: cargo build --locked -p gain-example --features standalone,jack --bin gain-standalone
+      - name: Build
+        run: cargo build --locked -p gain-example --features standalone --bin gain-standalone
       - name: Headless dummy
         run: |
           rm -rf /tmp/rs-dummy
@@ -82,19 +82,6 @@ jobs:
             --print-status --data-dir /tmp/rs-dummy | tee /tmp/dummy.txt
           grep -q '"phase":"Running"' /tmp/dummy.txt
           grep -q '"dummy":true' /tmp/dummy.txt
-      - name: JACK dummy driver
-        run: |
-          sudo mount -o remount,size=1G /dev/shm || true
-          export HOME=/tmp/jackhome; mkdir -p "$HOME"
-          jackd -r -d dummy -r 48000 -p 256 > /tmp/jackd.log 2>&1 &
-          sleep 2
-          jack_lsp | head
-          rm -rf /tmp/rs-jack
-          ./target/debug/gain-standalone --backend jack --headless --seconds 2 \
-            --print-status --data-dir /tmp/rs-jack | tee /tmp/jack.txt
-          grep -q '"backend":"JACK"' /tmp/jack.txt
-          grep -q '"callbacks":[1-9]' /tmp/jack.txt
-          pkill -f "jackd -r -d dummy" || true
       - name: Xvfb GUI screenshot
         run: |
           Xvfb :99 -screen 0 1280x1024x24 > /tmp/xvfb.log 2>&1 &

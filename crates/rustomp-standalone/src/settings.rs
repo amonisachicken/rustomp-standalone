@@ -24,12 +24,9 @@ pub const DEFAULT_BUFFER_SIZE: u32 = 256;
 #[serde(rename_all = "snake_case")]
 pub enum BackendKind {
     /// Platform default: CoreAudio on macOS, WASAPI on Windows, ALSA on Linux.
-    /// The engine may fall back to JACK if the platform default cannot be opened.
     Auto,
     /// CPAL's platform host API (CoreAudio / WASAPI / ALSA).
     Cpal,
-    /// JACK (Linux mandatory, macOS optional, Windows when a JACK install exists).
-    Jack,
     /// ASIO through CPAL's `asio` feature. Windows only, opt-in build.
     Asio,
     /// Silent test backend. Only reachable through `--backend dummy` or tests.
@@ -47,7 +44,6 @@ impl BackendKind {
         match self {
             BackendKind::Auto => "Auto (platform default)",
             BackendKind::Cpal => cpal_label(),
-            BackendKind::Jack => "JACK",
             BackendKind::Asio => "ASIO",
             BackendKind::Dummy => "Dummy (no audio)",
         }
@@ -58,7 +54,6 @@ impl BackendKind {
         match self {
             BackendKind::Auto => "Auto",
             BackendKind::Cpal => cpal_short_label(),
-            BackendKind::Jack => "JACK",
             BackendKind::Asio => "ASIO",
             BackendKind::Dummy => "Dummy",
         }
@@ -69,9 +64,6 @@ impl BackendKind {
     /// builds with the feature enabled.
     pub fn selectable() -> Vec<Self> {
         let mut backends = vec![BackendKind::Auto, BackendKind::Cpal];
-        if cfg!(feature = "jack") && (cfg!(target_os = "linux") || cfg!(target_os = "macos")) {
-            backends.push(BackendKind::Jack);
-        }
         if cfg!(all(target_os = "windows", feature = "asio")) {
             backends.push(BackendKind::Asio);
         }
@@ -200,6 +192,16 @@ pub struct AudioSettings {
     pub layout_index: usize,
     #[serde(default)]
     pub layout_label: String,
+    /// Hardware channel indices, 1-based, for the plugin's stereo L/R inputs.
+    #[serde(default = "default_input_l")]
+    pub input_l: u32,
+    #[serde(default = "default_input_r")]
+    pub input_r: u32,
+    /// Hardware channel indices, 1-based, for the plugin's stereo L/R outputs.
+    #[serde(default = "default_output_l")]
+    pub output_l: u32,
+    #[serde(default = "default_output_r")]
+    pub output_r: u32,
     #[serde(default = "default_true")]
     pub auto_reconnect: bool,
     #[serde(default)]
@@ -210,12 +212,26 @@ fn default_true() -> bool {
     true
 }
 
+fn default_input_l() -> u32 {
+    1
+}
+fn default_input_r() -> u32 {
+    2
+}
+fn default_output_l() -> u32 {
+    1
+}
+fn default_output_r() -> u32 {
+    2
+}
+
 impl AudioSettings {
     /// Defaults for a plugin, with no explicit devices (the engine resolves the
     /// system defaults on first launch).
     pub fn default_for_plugin<P: Plugin>() -> Self {
         let layouts = layout_choices::<P>();
-        let first = layouts.first();
+        let stereo = stereo_layout_index(&layouts);
+        let first = stereo.map(|index| &layouts[index]);
         Self {
             schema_version: crate::persistence::AUDIO_SCHEMA_VERSION,
             backend: BackendKind::Auto,
@@ -223,8 +239,12 @@ impl AudioSettings {
             output_device: None,
             sample_rate: DEFAULT_SAMPLE_RATE,
             buffer_size: DEFAULT_BUFFER_SIZE,
-            layout_index: 0,
+            layout_index: stereo.unwrap_or(0),
             layout_label: first.map(|layout| layout.label.clone()).unwrap_or_default(),
+            input_l: 1,
+            input_r: 2,
+            output_l: 1,
+            output_r: 2,
             auto_reconnect: true,
             wasapi_exclusive: false,
         }
@@ -234,6 +254,15 @@ impl AudioSettings {
     pub fn sync_layout_label(&mut self, layouts: &[LayoutChoice]) {
         if let Some(layout) = layouts.get(self.layout_index) {
             self.layout_label = layout.label.clone();
+        }
+    }
+
+    /// Force the plugin's stereo layout. All rustomp plugins ship a stereo
+    /// variant; the standalone host does not fall back to mono.
+    pub fn sync_stereo_layout(&mut self, layouts: &[LayoutChoice]) {
+        if let Some(index) = stereo_layout_index(layouts) {
+            self.layout_index = index;
+            self.layout_label = layouts[index].label.clone();
         }
     }
 
@@ -263,6 +292,18 @@ impl AudioSettings {
                 self.buffer_size
             ));
         }
+        if self.input_l == 0 || self.input_r == 0 || self.output_l == 0 || self.output_r == 0 {
+            return Err("hardware input/output channel indices must be 1 or greater".to_owned());
+        }
+        let layout = layouts.get(self.layout_index);
+        if !layout
+            .map(|layout| layout.input_channels == 2 && layout.output_channels == 2)
+            .unwrap_or(false)
+        {
+            return Err(
+                "this standalone requires a stereo (2 in / 2 out) plugin layout".to_owned(),
+            );
+        }
         if self.backend == BackendKind::Asio && !cfg!(all(target_os = "windows", feature = "asio"))
         {
             return Err("ASIO is only available in Windows builds with --features asio".to_owned());
@@ -280,7 +321,7 @@ impl AudioSettings {
             .map(|layout| layout.label.as_str())
             .unwrap_or("?");
         format!(
-            "{} · {} · {} Hz · {} frames · {} · auto-reconnect {}",
+            "{} · {} · {} Hz · {} frames · in {}/{} → out {}/{} · {} · auto-reconnect {}",
             self.backend.short_label(),
             self.output_device
                 .as_ref()
@@ -288,6 +329,10 @@ impl AudioSettings {
                 .unwrap_or_else(|| "system default".to_owned()),
             self.sample_rate,
             self.buffer_size,
+            self.input_l,
+            self.input_r,
+            self.output_l,
+            self.output_r,
             layout,
             if self.auto_reconnect { "on" } else { "off" }
         )
@@ -324,6 +369,15 @@ impl fmt::Display for LayoutChoice {
 ///
 /// Layouts with more input than output channels are skipped: nih-plug's `Buffer`
 /// is sized by the main output channels, so the host cannot represent them.
+/// The plugin's stereo layout (2 inputs / 2 outputs). Every rustomp plugin
+/// ships one; a missing stereo layout is a hard error.
+pub fn stereo_layout_index(layouts: &[LayoutChoice]) -> Option<usize> {
+    layouts
+        .iter()
+        .find(|layout| layout.input_channels == 2 && layout.output_channels == 2)
+        .map(|layout| layout.index)
+}
+
 pub fn layout_choices<P: Plugin>() -> Vec<LayoutChoice> {
     P::AUDIO_IO_LAYOUTS
         .iter()
@@ -381,5 +435,42 @@ mod tests {
         let device = DeviceId::new("Built-in Audio", "ALSA");
         assert_eq!(device.label(), "Built-in Audio (ALSA)");
         assert_eq!(device.to_string(), "Built-in Audio (ALSA)");
+    }
+
+    fn test_layouts() -> Vec<LayoutChoice> {
+        vec![
+            LayoutChoice {
+                index: 0,
+                label: "Stereo (2 → 2)".to_owned(),
+                input_channels: 2,
+                output_channels: 2,
+                audio_io_layout: AudioIOLayout::default(),
+            },
+            LayoutChoice {
+                index: 1,
+                label: "Mono (1 → 1)".to_owned(),
+                input_channels: 1,
+                output_channels: 1,
+                audio_io_layout: AudioIOLayout::default(),
+            },
+        ]
+    }
+
+    #[test]
+    fn chooses_the_stereo_layout() {
+        let layouts = test_layouts();
+        assert_eq!(stereo_layout_index(&layouts), Some(0));
+    }
+
+    #[test]
+    fn missing_stereo_layout_is_rejected() {
+        let layouts = vec![LayoutChoice {
+            index: 0,
+            label: "Mono (1 → 1)".to_owned(),
+            input_channels: 1,
+            output_channels: 1,
+            audio_io_layout: AudioIOLayout::default(),
+        }];
+        assert_eq!(stereo_layout_index(&layouts), None);
     }
 }
